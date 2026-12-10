@@ -1,0 +1,17 @@
+.app {
+  display: grid;
+  height: 100vh;
+  grid-template-columns: 240px 1fr 340px;
+  grid-template-rows: 36px 1fr 180px 24px;
+  grid-template-areas:
+    "toolbar toolbar toolbar"
+    "explorer editor agent"
+    "explorer terminal agent"
+    "status status status";
+}
+.toolbar { grid-area: toolbar; padding: 8px 12px; border-bottom: 1px solid #333; }
+.explorer { grid-area: explorer; border-right: 1px solid #333; overflow: auto; }
+.editor { grid-area: editor; }
+.agent { grid-area: agent; border-left: 1px solid #333; overflow: auto; }
+.terminal { grid-area: terminal; border-top: 1px solid #333; overflow: auto; }
+.status { grid-area: status; padding: 2px 12px; font-size: 12px; border-top: 1px solid #333; }
