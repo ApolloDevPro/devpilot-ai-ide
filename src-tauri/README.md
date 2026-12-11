@@ -1,27 +1,26 @@
 # src-tauri
 
-The Tauri 2 desktop shell for DevPilot AI IDE. Phase 1 hosts the React
-frontend (explorer, Monaco editor, agent panel and terminal) in a single
-native window.
+The Tauri 2 desktop shell for DevPilot AI IDE. It hosts the React frontend in a
+single native window and exposes typed Rust commands for local workspace access.
 
 ## Run the desktop app (development)
 
-From the project root:
+From the repository root (the Tauri CLI looks for `src-tauri/` relative to it):
 
 ```powershell
 npm --prefix frontend install
-npx --prefix frontend tauri dev
+.\frontend\node_modules\.bin\tauri.cmd dev
 ```
 
 `beforeDevCommand` starts the Vite dev server on port 5173 and `devUrl` points
-the window at it. Rust tooling plus the Windows Tauri prerequisites are
+the window at it. Rust tooling plus the Tauri prerequisites for your OS are
 required.
 
 ## Build
 
 ```powershell
 npm --prefix frontend run build      # frontend -> frontend/dist
-npx --prefix frontend tauri build    # bundles the desktop app
+.\frontend\node_modules\.bin\tauri.cmd build   # bundles the desktop app
 ```
 
 `frontendDist` is `../frontend/dist`; the Rust build embeds that output.
@@ -29,11 +28,18 @@ npx --prefix frontend tauri build    # bundles the desktop app
 ## Layout
 
 - `Cargo.toml`, `build.rs` — Rust crate and Tauri build script
-- `src/main.rs`, `src/lib.rs` — window entry point
+- `src/main.rs`, `src/lib.rs` — window entry point and workspace commands
 - `tauri.conf.json` — window, build and bundle configuration
-- `capabilities/default.json` — native permissions (minimal in Phase 1)
+- `capabilities/default.json` — native permissions
 - `icons/` — application icons
 
-Planned work (see documentation 9.4): start the FastAPI backend as a sidecar,
-generate a per-launch token and pass it to the frontend, and add native folder
-selection in Phase 2.
+## Native commands
+
+`src/lib.rs` registers the commands used by the UI: `pick_folder`,
+`pick_save_path`, `read_dir`, `read_file`, `write_file`, `create_file`,
+`create_dir`, `rename_path`, `delete_path`, and `watch_workspace`. Writes accept
+an optional expected SHA-256 hash and report a `conflict` instead of overwriting
+a file that changed on disk.
+
+Planned work: start the FastAPI backend as a sidecar, generate a per-launch
+token and pass it to the frontend, and keep native capabilities minimal.
