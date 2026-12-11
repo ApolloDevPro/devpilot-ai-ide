@@ -1,3 +1,5 @@
+export type ColorTheme = "dark" | "light";
+
 export interface WorkspaceFile {
   path: string;
   name: string;

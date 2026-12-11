@@ -6,11 +6,11 @@ import {
   File,
   FilePlus,
   Folder,
-  FolderOpen,
   FolderPlus,
   RefreshCw,
 } from "lucide-react";
 import { WorkspaceFile } from "../types";
+import FileIcon, { type FileIconTheme } from "./FileIcon";
 
 type CreateKind = "file" | "folder";
 
@@ -147,6 +147,7 @@ interface TreeProps {
   onCreateSubmit: (value: string) => void;
   onRenameSubmit: (file: WorkspaceFile, value: string) => void;
   onCancelInline: () => void;
+  fileIconTheme: FileIconTheme;
 }
 
 function Tree({
@@ -164,6 +165,7 @@ function Tree({
   onCreateSubmit,
   onRenameSubmit,
   onCancelInline,
+  fileIconTheme,
 }: TreeProps) {
   return (
     <div className="file-tree">
@@ -201,15 +203,13 @@ function Tree({
               ) : (
                 <span className="tree-chevron-spacer" />
               )}
-              {file.isDirectory ? (
-                isOpen ? (
-                  <FolderOpen size={14} />
-                ) : (
-                  <Folder size={14} />
-                )
-              ) : (
-                <File size={14} />
-              )}
+              <FileIcon
+                name={file.name}
+                isDirectory={file.isDirectory}
+                expanded={isOpen}
+                isRoot={depth === 0}
+                theme={fileIconTheme}
+              />
               {isRenaming ? (
                 <InlineField
                   initial={file.name}
@@ -254,6 +254,7 @@ function Tree({
                     onCreateSubmit={onCreateSubmit}
                     onRenameSubmit={onRenameSubmit}
                     onCancelInline={onCancelInline}
+                    fileIconTheme={fileIconTheme}
                   />
                 )}
               </div>
@@ -274,6 +275,9 @@ export interface ExplorerProps {
   onRename: (file: WorkspaceFile, name: string) => void | Promise<void>;
   onDelete: (files: WorkspaceFile[]) => void | Promise<void>;
   onRefresh: () => void;
+  workspaceLoading: boolean;
+  workspaceErrors: string[];
+  fileIconTheme: FileIconTheme;
 }
 
 export default function Explorer({
@@ -285,6 +289,9 @@ export default function Explorer({
   onRename,
   onDelete,
   onRefresh,
+  workspaceLoading,
+  workspaceErrors,
+  fileIconTheme,
 }: ExplorerProps) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -558,11 +565,28 @@ export default function Explorer({
           </button>
         </div>
       </div>
+      {workspaceLoading && (
+        <div className="workspace-loading" role="status" aria-live="polite">
+          Loading workspace…
+        </div>
+      )}
+      {workspaceErrors.length > 0 && (
+        <div className="workspace-errors" role="alert">
+          <strong>Some workspace items could not be read:</strong>
+          <ul>
+            {workspaceErrors.map((error) => (
+              <li key={error}>{error}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {tree.length === 0 ? (
         <div className="explorer-empty">
-          You have not yet opened a folder.
-          <br />
-          Use <strong>File &rsaquo; Open Folder…</strong> to start.
+          {workspaceLoading
+            ? "Loading the workspace tree…"
+            : workspaceErrors.length > 0
+            ? "The workspace tree could not be loaded. See the error details above."
+            : "You have not yet opened a folder. Use File › Open Folder… to start."}
         </div>
       ) : (
         <Tree
@@ -580,6 +604,7 @@ export default function Explorer({
           onCreateSubmit={submitCreate}
           onRenameSubmit={submitRename}
           onCancelInline={cancelInline}
+          fileIconTheme={fileIconTheme}
         />
       )}
 

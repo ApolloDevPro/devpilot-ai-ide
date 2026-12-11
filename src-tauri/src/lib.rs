@@ -1,9 +1,13 @@
+use std::io::{BufRead, BufReader};
+use std::net::TcpListener;
 use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use std::thread;
 
 use notify::Watcher;
 use sha2::{Digest, Sha256};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 // Holds the active recursive file watcher for the open workspace, if any.
 #[derive(Default)]
@@ -14,6 +18,20 @@ struct WatcherState(Mutex<Option<notify::RecommendedWatcher>>);
 // a native dialog (documentation FR-06 / section 16.2).
 #[derive(Default)]
 struct WorkspaceState(Mutex<Option<PathBuf>>);
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackendConnection {
+    base_url: String,
+    token: String,
+}
+
+#[derive(Default)]
+struct BackendRuntime {
+    child: Mutex<Option<Child>>,
+    connection: Mutex<Option<BackendConnection>>,
+    startup_error: Mutex<Option<String>>,
+}
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -307,12 +325,172 @@ fn watch_workspace(
     Ok(())
 }
 
+fn start_backend(_app: &tauri::AppHandle) -> Result<(Child, BackendConnection), String> {
+    #[cfg(debug_assertions)]
+    let backend_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("backend");
+    #[cfg(not(debug_assertions))]
+    let backend_dir = _app
+        .path()
+        .resource_dir()
+        .map_err(|error| format!("Could not locate application resources: {error}"))?
+        .join("backend");
+
+    if !backend_dir.is_dir() {
+        return Err(format!(
+            "Backend files were not found at {}",
+            backend_dir.display()
+        ));
+    }
+
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|error| format!("Could not reserve a local backend port: {error}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| format!("Could not read the local backend port: {error}"))?
+        .port();
+    drop(listener);
+
+    let mut token_bytes = [0_u8; 32];
+    getrandom::fill(&mut token_bytes)
+        .map_err(|error| format!("Could not generate the backend launch token: {error}"))?;
+    let token = hex::encode(token_bytes);
+    let port_arg = port.to_string();
+
+    let mut candidates: Vec<(std::ffi::OsString, Vec<&str>)> = Vec::new();
+    if let Some(python) = std::env::var_os("DEVPILOT_PYTHON") {
+        candidates.push((python, vec!["-m"]));
+    } else {
+        let venv_python = if cfg!(windows) {
+            backend_dir.join(".venv").join("Scripts").join("python.exe")
+        } else {
+            backend_dir.join(".venv").join("bin").join("python")
+        };
+        if venv_python.is_file() {
+            candidates.push((venv_python.into_os_string(), vec!["-m"]));
+        }
+        #[cfg(windows)]
+        candidates.push(("py".into(), vec!["-3.13", "-m"]));
+        candidates.push(("python".into(), vec!["-m"]));
+        #[cfg(not(windows))]
+        candidates.push(("python3".into(), vec!["-m"]));
+    }
+
+    let mut spawn_errors = Vec::new();
+    for (program, prefix_args) in candidates {
+        let mut command = Command::new(&program);
+        command
+            .args(prefix_args)
+            .arg("uvicorn")
+            .arg("app.main:app")
+            .arg("--host")
+            .arg("127.0.0.1")
+            .arg("--port")
+            .arg(&port_arg)
+            .arg("--no-access-log")
+            .current_dir(&backend_dir)
+            .env("DEVPILOT_API_TOKEN", &token)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+
+        match command.spawn() {
+            Ok(mut child) => {
+                if let Some(stderr) = child.stderr.take() {
+                    thread::spawn(move || {
+                        for line in BufReader::new(stderr).lines() {
+                            match line {
+                                Ok(line) => eprintln!("[DevPilot backend] {line}"),
+                                Err(error) => {
+                                    eprintln!(
+                                        "[DevPilot backend] Could not read log output: {error}"
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                }
+                return Ok((
+                    child,
+                    BackendConnection {
+                        base_url: format!("http://127.0.0.1:{port}"),
+                        token,
+                    },
+                ));
+            }
+            Err(error) => spawn_errors.push(format!("{}: {error}", program.to_string_lossy())),
+        }
+    }
+
+    Err(format!(
+        "Could not start the FastAPI backend. Install its requirements or set DEVPILOT_PYTHON. {}",
+        spawn_errors.join("; ")
+    ))
+}
+
+#[tauri::command]
+fn backend_connection(state: tauri::State<BackendRuntime>) -> Result<BackendConnection, String> {
+    if let Some(error) = state
+        .startup_error
+        .lock()
+        .map_err(|error| error.to_string())?
+        .clone()
+    {
+        return Err(error);
+    }
+
+    let mut child = state.child.lock().map_err(|error| error.to_string())?;
+    let process = child
+        .as_mut()
+        .ok_or_else(|| "The FastAPI backend process is not running".to_string())?;
+    if let Some(status) = process.try_wait().map_err(|error| error.to_string())? {
+        return Err(format!(
+            "The FastAPI backend stopped during startup (exit status {status})"
+        ));
+    }
+
+    state
+        .connection
+        .lock()
+        .map_err(|error| error.to_string())?
+        .clone()
+        .ok_or_else(|| "The FastAPI backend connection is not available".to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(WatcherState::default())
         .manage(WorkspaceState::default())
+        .manage(BackendRuntime::default())
+        .setup(|app| {
+            let state = app.state::<BackendRuntime>();
+            match start_backend(app.handle()) {
+                Ok((child, connection)) => {
+                    *state
+                        .child
+                        .lock()
+                        .map_err(|error| std::io::Error::other(error.to_string()))? = Some(child);
+                    *state
+                        .connection
+                        .lock()
+                        .map_err(|error| std::io::Error::other(error.to_string()))? =
+                        Some(connection);
+                }
+                Err(error) => {
+                    eprintln!("[DevPilot backend] {error}");
+                    *state
+                        .startup_error
+                        .lock()
+                        .map_err(|error| std::io::Error::other(error.to_string()))? = Some(error);
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
+            backend_connection,
             pick_folder,
             pick_save_path,
             set_workspace,
@@ -326,6 +504,30 @@ pub fn run() {
             delete_path,
             watch_workspace
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running DevPilot AI IDE");
+        .build(tauri::generate_context!())
+        .expect("error while building DevPilot AI IDE")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                let state = app_handle.state::<BackendRuntime>();
+                match state.child.lock() {
+                    Ok(mut child) => {
+                        if let Some(mut child) = child.take() {
+                            if let Err(error) = child.kill() {
+                                if child.try_wait().ok().flatten().is_none() {
+                                    eprintln!("[DevPilot backend] Could not stop process: {error}");
+                                }
+                            }
+                            if let Err(error) = child.wait() {
+                                eprintln!(
+                                    "[DevPilot backend] Could not wait for process exit: {error}"
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("[DevPilot backend] Could not access process state: {error}")
+                    }
+                };
+            }
+        });
 }

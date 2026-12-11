@@ -16,10 +16,9 @@ goal is a coding agent that proposes changes which you explicitly approve before
 they touch your files; the desktop shell and local workspace are the foundation
 that everything else is built on.
 
-> **Project status.** Phase 1 (desktop foundation and workbench) and Phase 2
-> (real local workspace) are implemented. The AI agent, integrated terminal,
-> source control, and language services are planned for later phases. The
-> FastAPI backend currently exposes only a health endpoint.
+> **Project status.** Phases 1 and 2 (desktop workbench and local workspace)
+> and the Phase 3 authenticated FastAPI sidecar are implemented. Model-provider
+> integration and the approval-based agent tool loop remain planned.
 
 ## Highlights
 
@@ -29,14 +28,25 @@ that everything else is built on.
   editor group, bottom panel, and status bar, all resizable and collapsible.
 - **Real workspace editing** — open any local folder, browse a live tree, and
   create, rename, delete, open, and save real files.
+- **Recent workspaces** — reopen recently used local folders from the welcome
+  screen or the File menu.
+- **File icon themes** — Material Icon Theme file and folder icons, with a
+  restrained Minimal option selectable from View > File Icon Theme.
+- **Color themes** — persistent Dark and Light workbench themes, selectable
+  from View > Color Theme and applied to both the workbench and Monaco editor.
 - **Safe saves** — writes are guarded by a SHA-256 hash check so an external edit
-  is never silently overwritten; the watcher flags files that change on disk.
+  is never silently overwritten; the watcher offers reload or keep-local actions
+  when a file changes on disk.
 - **Monaco editor** — syntax highlighting, tabs, preview/pinned tabs, drag
   reordering, multiple cursors, and dirty-state tracking.
 - **Command-driven UI** — full application menu, global keyboard shortcuts,
   command palette (`Ctrl+Shift+P`), and quick open (`Ctrl+P`).
 - **Agent and panel shells** — the secondary agent chat pane and the
-  Problems/Output/Debug/Terminal panel are in place for later phases.
+  Problems/Output/Debug/Terminal panel are in place; the agent pane reports
+  authenticated backend connectivity while model integration is pending.
+- **Authenticated backend sidecar** — Tauri starts FastAPI on loopback with a
+  random port and per-launch bearer token; the token is exposed to the UI only
+  through Tauri IPC and protected API routes reject missing or invalid tokens.
 
 ## Workbench at a glance
 
@@ -65,7 +75,7 @@ that everything else is built on.
 | Editor       | Monaco Editor via `@monaco-editor/react`                           |
 | Icons        | `lucide-react`                                                     |
 | Native file IO | Rust commands using `rfd`, `notify`, and `sha2`                  |
-| Backend      | Python 3.13, FastAPI, Uvicorn, Pydantic Settings (scaffold)        |
+| Backend      | Python 3.13, FastAPI, Uvicorn, Pydantic Settings (local sidecar)    |
 
 ## Repository layout
 
@@ -95,7 +105,7 @@ devpilot-ai-ide/
 - **Rust** stable toolchain with the MSVC target
 - **Tauri prerequisites** for your OS (WebView2 and the Visual Studio C++
   build tools on Windows)
-- **Python 3.13** only if you want to run the backend scaffold
+- **Python 3.13** and the backend requirements for the authenticated sidecar
 
 ### 1. Install frontend dependencies
 
@@ -105,14 +115,25 @@ From the repository root:
 npm --prefix frontend install
 ```
 
-### 2. Run the desktop app
+### 2. Install backend dependencies
+
+Tauri starts the FastAPI sidecar automatically. Its Python environment must
+contain the backend requirements:
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+cd ..
+```
+
+### 3. Run the desktop app
 
 Run the Tauri CLI from the **repository root** — it locates `src-tauri/`
 relative to the root, so `npx tauri dev` from `frontend/` will not work:
 
 ```powershell
-cd "C:\path\to\devpilot-ai-ide"
-npm --prefix frontend install
 .\frontend\node_modules\.bin\tauri.cmd dev
 ```
 
@@ -124,6 +145,9 @@ Notes:
   minutes; later launches are much faster.
 - A native window opens (not a browser tab). Vite serves the UI at
   `http://localhost:5173`, and the window loads it automatically.
+- The shell starts the backend on an ephemeral `127.0.0.1` port and creates a
+  new bearer token for that launch. The Agent pane reports whether its
+  authenticated connection is ready.
 
 ### Build a desktop installer
 
@@ -137,18 +161,16 @@ The Windows NSIS installer is written to
 `src-tauri\target\release\bundle\nsis\`, and the standalone executable is
 `src-tauri\target\release\devpilot-ai-ide.exe`.
 
-### 3. Run the backend (optional, scaffold)
+### Backend tests
 
 ```powershell
 cd backend
-py -3.13 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt -r requirements-dev.txt
-Copy-Item .env.example .env   # then fill in your provider settings
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+python -m pip install -r requirements-dev.txt
+python -m pytest
 ```
 
-Health check: `http://127.0.0.1:8000/api/health` · Tests: `pytest`
+`/api/health` is an unauthenticated liveness check. Other `/api` routes require
+the current launch token; the frontend receives it through Tauri IPC.
 
 ## Available scripts
 
@@ -202,6 +224,10 @@ These commands are implemented in `src-tauri/src/lib.rs` and called through
   is responsible for enforcing permissions and approving actions.
 - File writes use expected-hash checks, and the watcher surfaces external
   changes instead of overwriting them.
+- The FastAPI sidecar binds only to loopback, uses a fresh 256-bit bearer token
+  for each app launch, compares tokens in constant time, and allows only the
+  desktop and local development origins. The public health route exposes no
+  workspace or credential data.
 - Native permissions are kept minimal in `src-tauri/capabilities/`; custom
   workspace commands are the only filesystem surface the UI uses.
 
@@ -211,7 +237,7 @@ These commands are implemented in `src-tauri/src/lib.rs` and called through
 - [x] Full menu bar, keyboard shortcuts, command palette, and quick open
 - [x] Real workspace: open folder, live tree, create/rename/delete, save, watcher
 - [x] Monaco tabs with preview/pin, drag reordering, and dirty tracking
-- [ ] FastAPI sidecar with per-launch authentication
+- [x] FastAPI sidecar with per-launch authentication
 - [ ] Model provider integration and the approval-based agent tool loop
 - [ ] Integrated terminal (PTY), in-workspace search, and source control
 - [ ] LSP diagnostics/completions and workspace indexing
@@ -222,3 +248,7 @@ These commands are implemented in `src-tauri/src/lib.rs` and called through
 The full specification lives at
 [`DevPilot_AI_IDE_Project_Documentation_v1.2.pdf`](./DevPilot_AI_IDE_Project_Documentation_v1.2.pdf).
 See also [`src-tauri/README.md`](./src-tauri/README.md) for shell-specific notes.
+
+Material Icon Theme assets are provided by
+[`material-icon-theme`](https://github.com/material-extensions/vscode-material-icon-theme)
+under the MIT license; see `frontend/public/licenses/material-icon-theme.txt`.

@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { health } from "../services/api";
 
 interface Message {
   id: number;
@@ -6,26 +7,55 @@ interface Message {
   content: string;
 }
 
-const NOT_CONNECTED_NOTE =
-  "The AI agent is not connected yet. Model connectivity arrives in Phase 3 " +
-  "and the agent tool loop in Phase 4 (see the project roadmap).";
+type BackendStatus = "checking" | "connected" | "offline";
 
-// Agent chat, plans, tool activity and approval requests (FR-07, FR-10, FR-11).
-// Phase 1 ships the interface shell only; the backend agent is a later phase.
 export default function AgentPanel() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [nextId, setNextId] = useState(1);
+  const [backendStatus, setBackendStatus] = useState<BackendStatus>("checking");
+  const [backendError, setBackendError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    let retryTimer: number | undefined;
+
+    const checkBackend = async () => {
+      try {
+        await health();
+        if (cancelled) return;
+        setBackendStatus("connected");
+        setBackendError("");
+      } catch (error) {
+        if (cancelled) return;
+        setBackendStatus("offline");
+        setBackendError(error instanceof Error ? error.message : String(error));
+        retryTimer = window.setTimeout(() => void checkBackend(), 3000);
+      }
+    };
+
+    void checkBackend();
+    return () => {
+      cancelled = true;
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+    };
+  }, []);
 
   const handleSend = (event: React.FormEvent) => {
     event.preventDefault();
     const text = input.trim();
     if (!text) return;
     setInput("");
+    const response =
+      backendStatus === "connected"
+        ? "The secure backend is connected. Model-provider integration is the next milestone."
+        : backendStatus === "checking"
+          ? "The secure backend is still starting. Please try again shortly."
+          : `The secure backend is unavailable: ${backendError}`;
     setMessages((current) => [
       ...current,
       { id: nextId, role: "user", content: text },
-      { id: nextId + 1, role: "assistant", content: NOT_CONNECTED_NOTE },
+      { id: nextId + 1, role: "assistant", content: response },
     ]);
     setNextId((value) => value + 2);
   };
@@ -34,7 +64,13 @@ export default function AgentPanel() {
     <div className="agent-shell">
       <div className="agent-heading">
         <span className="agent-heading-title">AGENT</span>
-        <span className="agent-badge">offline</span>
+        <span
+          className={`agent-badge ${backendStatus}`}
+          role="status"
+          title={backendError || "Authenticated local backend status"}
+        >
+          {backendStatus === "checking" ? "starting" : backendStatus === "connected" ? "ready" : "offline"}
+        </span>
       </div>
 
       <div className="agent-messages">
@@ -43,8 +79,11 @@ export default function AgentPanel() {
             <div className="agent-welcome-icon">AI</div>
             <div className="agent-welcome-title">DevPilot Agent</div>
             <div className="agent-welcome-hint">
-              Ask the agent to help with your code. Agent responses will be
-              enabled in a later phase.
+              {backendStatus === "checking"
+                ? "Starting the authenticated local backend…"
+                : backendStatus === "connected"
+                  ? "Secure backend connected. Model-provider integration is the next milestone."
+                  : `Backend unavailable: ${backendError}`}
             </div>
           </div>
         ) : (

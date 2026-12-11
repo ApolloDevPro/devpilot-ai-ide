@@ -12,6 +12,7 @@
     "@monaco-editor/react": "latest",
     "@tauri-apps/api": "^2.13.0",
     "lucide-react": "latest",
+    "material-icon-theme": "^5.41.0",
     "react": "latest",
     "react-dom": "latest"
   },

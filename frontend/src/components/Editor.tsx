@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import MonacoEditor from "@monaco-editor/react";
-import { OpenFile } from "../types";
+import type { ColorTheme, OpenFile } from "../types";
+import FileIcon, { type FileIconTheme } from "./FileIcon";
 
 interface TabMenuState {
   x: number;
@@ -20,6 +21,13 @@ interface EditorProps {
   onRename: (path: string) => void;
   onCursorPosition: (line: number, column: number) => void;
   onOpenFolder?: () => void;
+  showWelcome: boolean;
+  recentWorkspaces: string[];
+  onOpenRecent: (path: string) => void;
+  onReloadExternalChange: () => void;
+  onKeepLocalVersion: () => void;
+  fileIconTheme: FileIconTheme;
+  colorTheme: ColorTheme;
 }
 
 export default function Editor({
@@ -34,6 +42,13 @@ export default function Editor({
   onRename,
   onCursorPosition,
   onOpenFolder,
+  showWelcome,
+  recentWorkspaces,
+  onOpenRecent,
+  onReloadExternalChange,
+  onKeepLocalVersion,
+  fileIconTheme,
+  colorTheme,
 }: EditorProps) {
   const [menu, setMenu] = useState<TabMenuState | null>(null);
 
@@ -56,15 +71,42 @@ export default function Editor({
   if (!activeFile) {
     return (
       <div className="editor-empty">
-        <div className="editor-empty-icon">{"</>"}</div>
-        <div className="editor-empty-title">No file open</div>
-        <div className="editor-empty-hint">
-          Select a file from the explorer or open a project folder to start editing.
-        </div>
-        {onOpenFolder && (
-          <button type="button" className="editor-empty-action" onClick={onOpenFolder}>
-            Open Folder…
-          </button>
+        {showWelcome ? (
+          <>
+            <div className="editor-empty-icon">{"</>"}</div>
+            <div className="editor-empty-title">Welcome to DevPilot AI IDE</div>
+            <div className="editor-empty-hint">Open a project folder to start working.</div>
+            {onOpenFolder && (
+              <button type="button" className="editor-empty-action" onClick={onOpenFolder}>
+                Open Folder…
+              </button>
+            )}
+            {recentWorkspaces.length > 0 && (
+              <div className="recent-workspaces">
+                <div className="recent-workspaces-title">Recent</div>
+                {recentWorkspaces.map((path) => (
+                  <button
+                    key={path}
+                    type="button"
+                    className="recent-workspace"
+                    title={path}
+                    onClick={() => onOpenRecent(path)}
+                  >
+                    <span>{path.split(/[\\/]/).filter(Boolean).pop() ?? path}</span>
+                    <small>{path}</small>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="editor-empty-icon">{"</>"}</div>
+            <div className="editor-empty-title">No file open</div>
+            <div className="editor-empty-hint">
+              Select a file from the explorer or open a project folder to start editing.
+            </div>
+          </>
         )}
       </div>
     );
@@ -129,6 +171,7 @@ export default function Editor({
                 });
               }}
             >
+              <FileIcon name={file.name} theme={fileIconTheme} size={14} />
               <span className="editor-tab-name">{file.name}</span>
               {file.externalChange ? (
                 <span className="modified-dot external" aria-label="Changed on disk" />
@@ -151,16 +194,35 @@ export default function Editor({
           );
         })}
       </div>
-      {activeFile.deletedFromDisk && (
-        <div className="editor-banner editor-banner-danger">
-          This file was deleted on disk. Saving will recreate it.
+      {(activeFile.externalChange || activeFile.deletedFromDisk) && (
+        <div
+          className={`editor-banner ${activeFile.deletedFromDisk ? "editor-banner-danger" : "editor-banner-warning"}`}
+          role="alert"
+        >
+          <span>
+            {activeFile.deletedFromDisk
+              ? "This file was deleted on disk. Saving this version will recreate it."
+              : "This file changed on disk while open."}
+          </span>
+          <div className="editor-banner-actions">
+            {activeFile.externalChange && !activeFile.deletedFromDisk && (
+              <button type="button" onClick={onReloadExternalChange}>
+                Reload from Disk
+              </button>
+            )}
+            {activeFile.externalChange && (
+              <button type="button" onClick={onKeepLocalVersion}>
+                Keep My Version
+              </button>
+            )}
+          </div>
         </div>
       )}
       <div className="editor-monaco">
         <MonacoEditor
           path={modelPath}
           height="100%"
-          theme="vs-dark"
+          theme={colorTheme === "light" ? "vs" : "vs-dark"}
           language={activeFile.language}
           value={activeFile.content}
           onChange={(value) => onChange(activeFile.path, value ?? "")}

@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PrimaryView } from "./SideBar";
 import type { PanelTab } from "./TerminalPanel";
+import type { FileIconTheme } from "./FileIcon";
+import type { ColorTheme } from "../types";
 
 interface MenuAction {
   kind: "action";
   label: string;
+  title?: string;
   shortcut?: string;
   disabled?: boolean;
   checked?: boolean;
@@ -36,6 +39,12 @@ export interface MenuBarProps {
   onTogglePanel: () => void;
   onNewFile: () => void;
   onOpenFolder: () => void;
+  recentWorkspaces: string[];
+  onOpenRecent: (path: string) => void;
+  fileIconTheme: FileIconTheme;
+  onSelectFileIconTheme: (theme: FileIconTheme) => void;
+  colorTheme: ColorTheme;
+  onSelectColorTheme: (theme: ColorTheme) => void;
   onSave: () => void;
   onSaveAs: () => void;
   onSaveAll: () => void;
@@ -64,6 +73,12 @@ export default function MenuBar({
   onTogglePanel,
   onNewFile,
   onOpenFolder,
+  recentWorkspaces,
+  onOpenRecent,
+  fileIconTheme,
+  onSelectFileIconTheme,
+  colorTheme,
+  onSelectColorTheme,
   onSave,
   onSaveAs,
   onSaveAll,
@@ -115,7 +130,14 @@ export default function MenuBar({
           kind: "action",
           label: "Open Recent",
           submenu: [
-            { kind: "action", label: "No recent items" },
+            ...(recentWorkspaces.length > 0
+              ? recentWorkspaces.map((path) => ({
+                  kind: "action" as const,
+                  label: path.split(/[\\/]/).filter(Boolean).slice(-2).join(" / ") || path,
+                  title: path,
+                  onSelect: () => onOpenRecent(path),
+                }))
+              : [{ kind: "action" as const, label: "No recent items", disabled: true }]),
             sep,
             { kind: "action", label: "Reopen Closed Editor", shortcut: "Ctrl+Shift+T" },
           ],
@@ -138,7 +160,6 @@ export default function MenuBar({
             { kind: "action", label: "Settings", shortcut: "Ctrl+," },
             { kind: "action", label: "Keyboard Shortcuts", shortcut: "Ctrl+K Ctrl+S" },
             { kind: "action", label: "User Snippets" },
-            { kind: "action", label: "Color Theme", shortcut: "Ctrl+K Ctrl+T" },
             sep,
             { kind: "action", label: "Settings Sync" },
           ],
@@ -225,6 +246,42 @@ export default function MenuBar({
             { kind: "action", label: "Toggle Panel", checked: showPanel, onSelect: onTogglePanel },
             { kind: "action", label: "Toggle Status Bar" },
             { kind: "action", label: "Toggle Menu Bar" },
+          ],
+        },
+        {
+          kind: "action",
+          label: "File Icon Theme",
+          submenu: [
+            {
+              kind: "action",
+              label: "Material Icon Theme",
+              checked: fileIconTheme === "material",
+              onSelect: () => onSelectFileIconTheme("material"),
+            },
+            {
+              kind: "action",
+              label: "Minimal",
+              checked: fileIconTheme === "minimal",
+              onSelect: () => onSelectFileIconTheme("minimal"),
+            },
+          ],
+        },
+        {
+          kind: "action",
+          label: "Color Theme",
+          submenu: [
+            {
+              kind: "action",
+              label: "Dark",
+              checked: colorTheme === "dark",
+              onSelect: () => onSelectColorTheme("dark"),
+            },
+            {
+              kind: "action",
+              label: "Light",
+              checked: colorTheme === "light",
+              onSelect: () => onSelectColorTheme("light"),
+            },
           ],
         },
         {
@@ -459,6 +516,7 @@ export default function MenuBar({
           role="menuitem"
           key={`${entry.label}-${index}`}
           className="menu-item"
+          title={entry.title}
           disabled={entry.disabled}
           onClick={() => selectEntry(entry)}
         >

@@ -1,4 +1,5 @@
 import Explorer from "./Explorer";
+import type { FileIconTheme } from "./FileIcon";
 import { WorkspaceFile } from "../types";
 
 export type PrimaryView =
@@ -40,6 +41,9 @@ interface SideBarProps {
   onRename: (file: WorkspaceFile, name: string) => void | Promise<void>;
   onDelete: (files: WorkspaceFile[]) => void | Promise<void>;
   onRefresh: () => void;
+  workspaceLoading: boolean;
+  workspaceErrors: string[];
+  fileIconTheme: FileIconTheme;
 }
 
 // The Primary Side Bar hosts the dynamic views (Explorer, Search, Source
@@ -55,6 +59,9 @@ export default function SideBar({
   onRename,
   onDelete,
   onRefresh,
+  workspaceLoading,
+  workspaceErrors,
+  fileIconTheme,
 }: SideBarProps) {
   if (view === "explorer") {
     return (
@@ -67,6 +74,9 @@ export default function SideBar({
         onRename={onRename}
         onDelete={onDelete}
         onRefresh={onRefresh}
+        workspaceLoading={workspaceLoading}
+        workspaceErrors={workspaceErrors}
+        fileIconTheme={fileIconTheme}
       />
     );
   }

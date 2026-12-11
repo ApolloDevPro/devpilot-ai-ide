@@ -16,11 +16,12 @@ import {
 import SideBar, { PrimaryView } from "./components/SideBar";
 import Editor from "./components/Editor";
 import MenuBar from "./components/MenuBar";
+import type { FileIconTheme } from "./components/FileIcon";
 import AgentPanel from "./components/AgentPanel";
 import TerminalPanel, { type PanelTab } from "./components/TerminalPanel";
 import QuickPick, { type QuickPickItem } from "./components/QuickPick";
 import { languageForPath } from "./utils/language";
-import { OpenFile, WorkspaceFile } from "./types";
+import type { ColorTheme, OpenFile, WorkspaceFile } from "./types";
 import {
   isTauri,
   pickFolder,
@@ -46,6 +47,10 @@ const MAX_SECONDARY = 560;
 const MIN_PANEL = 100;
 const MAX_PANEL = 420;
 const MAX_TREE_DEPTH = 12;
+const RECENT_WORKSPACES_KEY = "devpilot.recentWorkspaces";
+const FILE_ICON_THEME_KEY = "devpilot.fileIconTheme";
+const COLOR_THEME_KEY = "devpilot.colorTheme";
+const MAX_RECENT_WORKSPACES = 8;
 
 const IGNORED_NAMES = new Set([
   "node_modules",
@@ -107,12 +112,61 @@ const uniqueNameFor = (dir: string, raw: string, nodes: WorkspaceFile[]) => {
   return `${base}-${index}${ext}`;
 };
 
-async function loadChildren(dir: string, depth: number): Promise<WorkspaceFile[]> {
-  if (depth >= MAX_TREE_DEPTH) return [];
+interface WorkspaceTreeResult {
+  tree: WorkspaceFile[];
+  errors: string[];
+}
+
+function readRecentWorkspaces(): string[] {
+  try {
+    const stored = window.localStorage.getItem(RECENT_WORKSPACES_KEY);
+    if (!stored) return [];
+    const parsed: unknown = JSON.parse(stored);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(new Set(parsed.filter((path): path is string => typeof path === "string")))
+      .slice(0, MAX_RECENT_WORKSPACES);
+  } catch (error) {
+    console.error("Could not load recent workspaces.", error);
+    return [];
+  }
+}
+
+function readFileIconTheme(): FileIconTheme {
+  try {
+    return window.localStorage.getItem(FILE_ICON_THEME_KEY) === "minimal"
+      ? "minimal"
+      : "material";
+  } catch (error) {
+    console.error("Could not load the file icon theme.", error);
+    return "material";
+  }
+}
+
+function readColorTheme(): ColorTheme {
+  try {
+    return window.localStorage.getItem(COLOR_THEME_KEY) === "light" ? "light" : "dark";
+  } catch (error) {
+    console.error("Could not load the color theme.", error);
+    return "dark";
+  }
+}
+
+async function loadChildren(
+  dir: string,
+  depth: number,
+  errors: string[],
+  required = false
+): Promise<WorkspaceFile[]> {
+  if (depth >= MAX_TREE_DEPTH) {
+    errors.push(`Stopped reading "${dir}" because the maximum tree depth was reached.`);
+    return [];
+  }
   let entries;
   try {
     entries = await readDir(dir);
-  } catch {
+  } catch (error) {
+    if (required) throw error;
+    errors.push(`Could not read "${dir}": ${String(error)}`);
     return [];
   }
   const nodes: WorkspaceFile[] = [];
@@ -123,7 +177,7 @@ async function loadChildren(dir: string, depth: number): Promise<WorkspaceFile[]
         path: entry.path,
         name: entry.name,
         isDirectory: true,
-        children: await loadChildren(entry.path, depth + 1),
+        children: await loadChildren(entry.path, depth + 1, errors),
       });
     } else {
       nodes.push({ path: entry.path, name: entry.name, isDirectory: false });
@@ -132,15 +186,19 @@ async function loadChildren(dir: string, depth: number): Promise<WorkspaceFile[]
   return nodes;
 }
 
-async function buildTree(root: string): Promise<WorkspaceFile[]> {
-  return [
-    {
-      path: root,
-      name: baseName(root),
-      isDirectory: true,
-      children: await loadChildren(root, 0),
-    },
-  ];
+async function buildTree(root: string): Promise<WorkspaceTreeResult> {
+  const errors: string[] = [];
+  return {
+    tree: [
+      {
+        path: root,
+        name: baseName(root),
+        isDirectory: true,
+        children: await loadChildren(root, 0, errors, true),
+      },
+    ],
+    errors,
+  };
 }
 
 const ACTIVITY_ITEMS: { id: PrimaryView; label: string; Icon: LucideIcon }[] = [
@@ -154,6 +212,11 @@ const ACTIVITY_ITEMS: { id: PrimaryView; label: string; Icon: LucideIcon }[] = [
 export default function App() {
   const [workspaceRoot, setWorkspaceRoot] = useState<string | null>(null);
   const [tree, setTree] = useState<WorkspaceFile[]>([]);
+  const [recentWorkspaces, setRecentWorkspaces] = useState(readRecentWorkspaces);
+  const [fileIconTheme, setFileIconTheme] = useState(readFileIconTheme);
+  const [colorTheme, setColorTheme] = useState(readColorTheme);
+  const [workspaceLoading, setWorkspaceLoading] = useState(false);
+  const [workspaceErrors, setWorkspaceErrors] = useState<string[]>([]);
   const [openFiles, setOpenFiles] = useState<OpenFile[]>([]);
   const [activePath, setActivePath] = useState<string | null>(null);
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
@@ -175,6 +238,30 @@ export default function App() {
   const untitledCounter = useRef(0);
   const refreshTimer = useRef<number | null>(null);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(RECENT_WORKSPACES_KEY, JSON.stringify(recentWorkspaces));
+    } catch (error) {
+      console.error("Could not save recent workspaces.", error);
+    }
+  }, [recentWorkspaces]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(FILE_ICON_THEME_KEY, fileIconTheme);
+    } catch (error) {
+      console.error("Could not save the file icon theme.", error);
+    }
+  }, [fileIconTheme]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(COLOR_THEME_KEY, colorTheme);
+    } catch (error) {
+      console.error("Could not save the color theme.", error);
+    }
+  }, [colorTheme]);
+
   const rootName = workspaceRoot ? baseName(workspaceRoot) : "No Folder Opened";
   const rootPath = tree[0]?.path ?? (workspaceRoot ?? "");
   const activeFile = openFiles.find((file) => file.path === activePath);
@@ -182,11 +269,61 @@ export default function App() {
   const refreshTree = useCallback(async (root: string) => {
     try {
       const next = await buildTree(root);
-      setTree(next);
+      setTree(next.tree);
+      setWorkspaceErrors(next.errors);
+      return true;
     } catch (error) {
-      window.alert(`Could not read workspace: ${String(error)}`);
+      setTree([]);
+      setWorkspaceErrors([`Could not read workspace "${root}": ${String(error)}`]);
+      return false;
     }
   }, []);
+
+  const openWorkspaceAt = useCallback(
+    async (folder: string) => {
+      const switching = folder !== workspaceRoot;
+      const dirtyFiles = openFilesRef.current.filter((file) => file.modified);
+      if (
+        switching &&
+        dirtyFiles.length > 0 &&
+        !window.confirm(
+          `Opening another workspace will discard unsaved changes in ${dirtyFiles.length} ${
+            dirtyFiles.length === 1 ? "file" : "files"
+          }. Continue?`
+        )
+      ) {
+        return;
+      }
+
+      setWorkspaceLoading(true);
+      setWorkspaceErrors([]);
+      try {
+        await setWorkspace(folder);
+        if (switching) {
+          setOpenFiles([]);
+          setActivePath(null);
+          setTree([]);
+        }
+        setWorkspaceRoot(folder);
+        const loaded = await refreshTree(folder);
+        if (!loaded) return;
+        await watchWorkspace(folder);
+        setRecentWorkspaces((current) =>
+          [folder, ...current.filter((path) => path !== folder)].slice(
+            0,
+            MAX_RECENT_WORKSPACES
+          )
+        );
+      } catch (error) {
+        const message = `Could not open workspace "${folder}": ${String(error)}`;
+        setWorkspaceErrors([message]);
+        window.alert(message);
+      } finally {
+        setWorkspaceLoading(false);
+      }
+    },
+    [workspaceRoot, refreshTree]
+  );
 
   const handleOpenFolder = useCallback(async () => {
     if (!isTauri()) {
@@ -196,19 +333,31 @@ export default function App() {
     try {
       const folder = await pickFolder();
       if (!folder) return;
-      await setWorkspace(folder);
-      setOpenFiles([]);
-      setActivePath(null);
-      setWorkspaceRoot(folder);
-      await refreshTree(folder);
-      await watchWorkspace(folder);
+      await openWorkspaceAt(folder);
     } catch (error) {
       window.alert(`Could not open folder: ${String(error)}`);
     }
-  }, [refreshTree]);
+  }, [openWorkspaceAt]);
 
-  const handleRefresh = useCallback(() => {
-    if (workspaceRoot) void refreshTree(workspaceRoot);
+  const handleOpenRecent = useCallback(
+    (folder: string) => {
+      if (!isTauri()) {
+        window.alert("Opening a recent workspace is only available in the desktop application.");
+        return;
+      }
+      void openWorkspaceAt(folder);
+    },
+    [openWorkspaceAt]
+  );
+
+  const handleRefresh = useCallback(async () => {
+    if (!workspaceRoot) return;
+    setWorkspaceLoading(true);
+    try {
+      await refreshTree(workspaceRoot);
+    } finally {
+      setWorkspaceLoading(false);
+    }
   }, [workspaceRoot, refreshTree]);
 
   const handleOpenNode = useCallback(
@@ -431,6 +580,12 @@ export default function App() {
   const handleRevert = useCallback(async () => {
     const file = openFilesRef.current.find((open) => open.path === activePath);
     if (!file) return;
+    if (
+      file.modified &&
+      !window.confirm(`Reload "${file.name}" and discard its unsaved changes?`)
+    ) {
+      return;
+    }
     if (file.path.startsWith("untitled:") || (!workspaceRoot && !file.outsideWorkspace)) {
       setOpenFiles((current) =>
         current.map((open) =>
@@ -461,6 +616,39 @@ export default function App() {
       window.alert(`Could not revert file: ${String(error)}`);
     }
   }, [activePath, workspaceRoot]);
+
+  const handleKeepLocalVersion = useCallback(async () => {
+    const file = openFilesRef.current.find((open) => open.path === activePath);
+    if (!file?.externalChange) return;
+    if (file.deletedFromDisk) {
+      setOpenFiles((current) =>
+        current.map((open) =>
+          open.path === file.path
+            ? { ...open, modified: true, externalChange: false }
+            : open
+        )
+      );
+      return;
+    }
+    try {
+      const data = await readFile(file.path, file.outsideWorkspace);
+      setOpenFiles((current) =>
+        current.map((open) =>
+          open.path === file.path
+            ? {
+                ...open,
+                modified: true,
+                savedHash: data.hash,
+                externalChange: false,
+                deletedFromDisk: false,
+              }
+            : open
+        )
+      );
+    } catch (error) {
+      window.alert(`Could not keep the editor version of "${file.name}": ${String(error)}`);
+    }
+  }, [activePath]);
 
   const handleNewFile = useCallback(() => {
     const suggested = `Untitled-${untitledCounter.current + 1}`;
@@ -551,11 +739,20 @@ export default function App() {
     async (files: WorkspaceFile[]) => {
       const targets = files.filter((file) => file.path !== rootPath);
       if (targets.length === 0) return;
+      const dirtyFiles = openFilesRef.current.filter(
+        (open) => open.modified && targets.some((file) => isSubPath(file.path, open.path))
+      );
       const label =
         targets.length === 1
           ? `${targets[0].isDirectory ? "folder" : "file"} "${targets[0].name}"`
           : `${targets.length} items`;
-      if (!window.confirm(`Delete ${label}? This cannot be undone.`)) return;
+      const dirtyWarning =
+        dirtyFiles.length > 0
+          ? ` This will also discard unsaved changes in ${dirtyFiles
+              .map((file) => `"${file.name}"`)
+              .join(", ")}.`
+          : "";
+      if (!window.confirm(`Delete ${label}? This cannot be undone.${dirtyWarning}`)) return;
       if (!workspaceRoot) return;
       try {
         for (const file of targets) {
@@ -599,33 +796,31 @@ export default function App() {
               );
               return;
             }
-            if (match.modified) {
-              setOpenFiles((current) =>
-                current.map((open) =>
-                  open.path === match.path ? { ...open, externalChange: true } : open
-                )
-              );
-              return;
-            }
             void readFile(match.path)
               .then((data) => {
                 setOpenFiles((current) =>
                   current.map((open) =>
-                    open.path === match.path
-                      ? {
-                          ...open,
-                          content: data.content,
-                          savedHash: data.hash,
-                          externalChange: false,
-                          deletedFromDisk: false,
-                        }
-                      : open
+                    open.path !== match.path
+                      ? open
+                      : open.savedHash === data.hash
+                      ? { ...open, externalChange: false, deletedFromDisk: false }
+                      : { ...open, externalChange: true }
                   )
                 );
               })
-              .catch(() => {});
+              .catch((error) => {
+                const message = `Could not check "${match.name}" after a filesystem change: ${String(error)}`;
+                setWorkspaceErrors((current) =>
+                  current.includes(message) ? current : [...current, message]
+                );
+              });
           })
-          .catch(() => {});
+          .catch((error) => {
+            const message = `Could not check "${match.name}" after a filesystem change: ${String(error)}`;
+            setWorkspaceErrors((current) =>
+              current.includes(message) ? current : [...current, message]
+            );
+          });
       }
       if (refreshTimer.current) window.clearTimeout(refreshTimer.current);
       refreshTimer.current = window.setTimeout(() => {
@@ -971,6 +1166,7 @@ export default function App() {
     <div
       className={[
         "app",
+        colorTheme === "light" ? "theme-light" : "",
         showSidebar ? "" : "hide-sidebar",
         showSecondary ? "" : "hide-secondary",
         showPanel ? "" : "hide-panel",
@@ -996,6 +1192,12 @@ export default function App() {
           onTogglePanel={() => setShowPanel((value) => !value)}
           onNewFile={handleNewFile}
           onOpenFolder={handleOpenFolder}
+          recentWorkspaces={recentWorkspaces}
+          onOpenRecent={handleOpenRecent}
+          fileIconTheme={fileIconTheme}
+          onSelectFileIconTheme={setFileIconTheme}
+          colorTheme={colorTheme}
+          onSelectColorTheme={setColorTheme}
           onSave={handleSave}
           onSaveAs={handleSaveAs}
           onSaveAll={handleSaveAll}
@@ -1086,6 +1288,9 @@ export default function App() {
           onRename={handleRename}
           onDelete={handleDelete}
           onRefresh={handleRefresh}
+          workspaceLoading={workspaceLoading}
+          workspaceErrors={workspaceErrors}
+          fileIconTheme={fileIconTheme}
         />
       </aside>
       <div
@@ -1111,6 +1316,13 @@ export default function App() {
           onRename={handleRenameTab}
           onCursorPosition={(line, column) => setCursor({ line, column })}
           onOpenFolder={handleOpenFolder}
+          showWelcome={!workspaceRoot}
+          recentWorkspaces={recentWorkspaces}
+          onOpenRecent={handleOpenRecent}
+          onReloadExternalChange={handleRevert}
+          onKeepLocalVersion={handleKeepLocalVersion}
+          fileIconTheme={fileIconTheme}
+          colorTheme={colorTheme}
         />
       </main>
 
@@ -1153,6 +1365,20 @@ export default function App() {
             {rootName}
           </span>
           <span className="status-item">{workspaceRoot ? "Workspace" : "No Folder"}</span>
+          {workspaceLoading && (
+            <span className="status-item" role="status" aria-live="polite">
+              Loading workspace…
+            </span>
+          )}
+          {workspaceErrors.length > 0 && (
+            <span
+              className="status-item status-warning"
+              role="alert"
+              title={workspaceErrors.join("\n")}
+            >
+              Workspace issues: {workspaceErrors.length}
+            </span>
+          )}
         </div>
         <div className="status-right">
           {activeFile && <span className="status-item">{activeFile.language}</span>}
