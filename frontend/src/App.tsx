@@ -25,8 +25,10 @@ import {
   isTauri,
   pickFolder,
   pickSavePath,
+  setWorkspace,
   readDir,
   readFile,
+  pathExists,
   writeFile,
   createFile as fsCreateFile,
   createDir as fsCreateDir,
@@ -194,6 +196,7 @@ export default function App() {
     try {
       const folder = await pickFolder();
       if (!folder) return;
+      await setWorkspace(folder);
       setOpenFiles([]);
       setActivePath(null);
       setWorkspaceRoot(folder);
@@ -336,13 +339,21 @@ export default function App() {
     async (path: string) => {
       const file = openFilesRef.current.find((open) => open.path === path);
       if (!file) return;
-      if (!workspaceRoot || path.startsWith("untitled:")) return;
+      if (path.startsWith("untitled:")) return;
+      if (!workspaceRoot && !file.outsideWorkspace) return;
       try {
-        const result = await writeFile(path, file.content, file.savedHash ?? null);
+        const expected = file.deletedFromDisk ? null : file.savedHash ?? null;
+        const result = await writeFile(path, file.content, expected, file.outsideWorkspace);
         setOpenFiles((current) =>
           current.map((open) =>
             open.path === path
-              ? { ...open, modified: false, savedHash: result.hash, externalChange: false }
+              ? {
+                  ...open,
+                  modified: false,
+                  savedHash: result.hash,
+                  externalChange: false,
+                  deletedFromDisk: false,
+                }
               : open
           )
         );
@@ -374,7 +385,7 @@ export default function App() {
     try {
       const target = await pickSavePath(file.name);
       if (!target) return;
-      const result = await writeFile(target, file.content, null);
+      const result = await writeFile(target, file.content, null, true);
       const name = baseName(target);
       setOpenFiles((current) =>
         current.map((open) =>
@@ -387,6 +398,8 @@ export default function App() {
                 modified: false,
                 savedHash: result.hash,
                 externalChange: false,
+                deletedFromDisk: false,
+                outsideWorkspace: !workspaceRoot || !isSubPath(workspaceRoot, target),
               }
             : open
         )
@@ -418,7 +431,7 @@ export default function App() {
   const handleRevert = useCallback(async () => {
     const file = openFilesRef.current.find((open) => open.path === activePath);
     if (!file) return;
-    if (!workspaceRoot || file.path.startsWith("untitled:")) {
+    if (file.path.startsWith("untitled:") || (!workspaceRoot && !file.outsideWorkspace)) {
       setOpenFiles((current) =>
         current.map((open) =>
           open.path === file.path
@@ -429,7 +442,7 @@ export default function App() {
       return;
     }
     try {
-      const data = await readFile(file.path);
+      const data = await readFile(file.path, file.outsideWorkspace);
       setOpenFiles((current) =>
         current.map((open) =>
           open.path === file.path
@@ -439,6 +452,7 @@ export default function App() {
                 modified: false,
                 savedHash: data.hash,
                 externalChange: false,
+                deletedFromDisk: false,
               }
             : open
         )
@@ -573,30 +587,45 @@ export default function App() {
       for (const changed of paths) {
         const match = openFilesRef.current.find((open) => open.path === changed);
         if (!match) continue;
-        if (match.modified) {
-          setOpenFiles((current) =>
-            current.map((open) =>
-              open.path === match.path ? { ...open, externalChange: true } : open
-            )
-          );
-        } else {
-          void readFile(match.path)
-            .then((data) => {
+        void pathExists(match.path)
+          .then((exists) => {
+            if (!exists) {
               setOpenFiles((current) =>
                 current.map((open) =>
                   open.path === match.path
-                    ? {
-                        ...open,
-                        content: data.content,
-                        savedHash: data.hash,
-                        externalChange: false,
-                      }
+                    ? { ...open, deletedFromDisk: true, externalChange: true }
                     : open
                 )
               );
-            })
-            .catch(() => {});
-        }
+              return;
+            }
+            if (match.modified) {
+              setOpenFiles((current) =>
+                current.map((open) =>
+                  open.path === match.path ? { ...open, externalChange: true } : open
+                )
+              );
+              return;
+            }
+            void readFile(match.path)
+              .then((data) => {
+                setOpenFiles((current) =>
+                  current.map((open) =>
+                    open.path === match.path
+                      ? {
+                          ...open,
+                          content: data.content,
+                          savedHash: data.hash,
+                          externalChange: false,
+                          deletedFromDisk: false,
+                        }
+                      : open
+                  )
+                );
+              })
+              .catch(() => {});
+          })
+          .catch(() => {});
       }
       if (refreshTimer.current) window.clearTimeout(refreshTimer.current);
       refreshTimer.current = window.setTimeout(() => {
@@ -612,6 +641,30 @@ export default function App() {
       if (refreshTimer.current) window.clearTimeout(refreshTimer.current);
     };
   }, [workspaceRoot, refreshTree]);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void import("@tauri-apps/api/window").then(async ({ getCurrentWindow }) => {
+      const un = await getCurrentWindow().onCloseRequested((event) => {
+        const dirty = openFilesRef.current.filter((file) => file.modified);
+        if (dirty.length === 0) return;
+        const label =
+          dirty.length === 1 ? `"${dirty[0].name}"` : `${dirty.length} open files`;
+        const discard = window.confirm(
+          `${label} has unsaved changes. Close the window without saving?`
+        );
+        if (!discard) event.preventDefault();
+      });
+      if (disposed) un();
+      else unlisten = un;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   const handleActivity = useCallback(
     (view: PrimaryView) => {
@@ -1103,7 +1156,10 @@ export default function App() {
         </div>
         <div className="status-right">
           {activeFile && <span className="status-item">{activeFile.language}</span>}
-          {activeFile?.externalChange && (
+          {activeFile?.deletedFromDisk && (
+            <span className="status-item status-warning">Deleted on disk</span>
+          )}
+          {activeFile?.externalChange && !activeFile?.deletedFromDisk && (
             <span className="status-item status-warning">Changed on disk</span>
           )}
           <span className="status-item">UTF-8</span>

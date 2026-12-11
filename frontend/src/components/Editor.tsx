@@ -82,7 +82,9 @@ export default function Editor({
       <div className="editor-tabs" role="tablist">
         {openFiles.map((file) => {
           const isActive = file.path === activePath;
-          const tooltip = file.externalChange
+          const tooltip = file.deletedFromDisk
+            ? `${file.name} (deleted on disk)`
+            : file.externalChange
             ? `${file.name} (changed on disk)`
             : file.preview
             ? `${file.name} (preview — double-click to pin)`
@@ -149,6 +151,11 @@ export default function Editor({
           );
         })}
       </div>
+      {activeFile.deletedFromDisk && (
+        <div className="editor-banner editor-banner-danger">
+          This file was deleted on disk. Saving will recreate it.
+        </div>
+      )}
       <div className="editor-monaco">
         <MonacoEditor
           path={modelPath}

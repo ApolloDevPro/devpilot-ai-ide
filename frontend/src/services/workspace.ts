@@ -31,20 +31,29 @@ export function pickSavePath(defaultName: string): Promise<string | null> {
   return invoke<string | null>("pick_save_path", { defaultName });
 }
 
+export function setWorkspace(root: string): Promise<void> {
+  return invoke<void>("set_workspace", { root });
+}
+
 export function readDir(path: string): Promise<DirEntry[]> {
   return invoke<DirEntry[]>("read_dir", { path });
 }
 
-export function readFile(path: string): Promise<FileData> {
-  return invoke<FileData>("read_file", { path });
+export function readFile(path: string, allowOutside = false): Promise<FileData> {
+  return invoke<FileData>("read_file", { path, allowOutside });
+}
+
+export function pathExists(path: string): Promise<boolean> {
+  return invoke<boolean>("path_exists", { path });
 }
 
 export function writeFile(
   path: string,
   content: string,
-  expectedHash: string | null
+  expectedHash: string | null,
+  allowOutside = false
 ): Promise<WriteResult> {
-  return invoke<WriteResult>("write_file", { path, content, expectedHash });
+  return invoke<WriteResult>("write_file", { path, content, expectedHash, allowOutside });
 }
 
 export function createFile(path: string): Promise<void> {

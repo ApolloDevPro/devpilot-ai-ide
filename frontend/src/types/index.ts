@@ -14,6 +14,8 @@ export interface OpenFile {
   preview?: boolean;
   savedHash?: string;
   externalChange?: boolean;
+  deletedFromDisk?: boolean;
+  outsideWorkspace?: boolean;
 }
 
 export interface CursorPosition {

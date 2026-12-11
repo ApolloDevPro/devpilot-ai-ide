@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Core capabilities for the main DevPilot window.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:window:allow-destroy"]
 }
