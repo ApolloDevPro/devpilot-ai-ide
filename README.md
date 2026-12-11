@@ -107,16 +107,35 @@ npm --prefix frontend install
 
 ### 2. Run the desktop app
 
-The Tauri CLI locates `src-tauri/` relative to the project root, so run it from
-the repository root (not from `frontend/`):
+Run the Tauri CLI from the **repository root** — it locates `src-tauri/`
+relative to the root, so `npx tauri dev` from `frontend/` will not work:
 
 ```powershell
+cd "C:\path\to\devpilot-ai-ide"
+npm --prefix frontend install
 .\frontend\node_modules\.bin\tauri.cmd dev
 ```
 
-The first launch downloads and compiles the Rust crates and can take several
-minutes. Vite serves the UI at `http://localhost:5173`, and the Tauri window
-loads it automatically.
+Notes:
+
+- Stop any standalone `npm run dev` first — the Vite server uses port 5173 with
+  `strictPort`.
+- The first launch downloads and compiles the Rust crates and can take several
+  minutes; later launches are much faster.
+- A native window opens (not a browser tab). Vite serves the UI at
+  `http://localhost:5173`, and the window loads it automatically.
+
+### Build a desktop installer
+
+```powershell
+cd "C:\path\to\devpilot-ai-ide"
+npm --prefix frontend install
+.\frontend\node_modules\.bin\tauri.cmd build
+```
+
+The Windows NSIS installer is written to
+`src-tauri\target\release\bundle\nsis\`, and the standalone executable is
+`src-tauri\target\release\devpilot-ai-ide.exe`.
 
 ### 3. Run the backend (optional, scaffold)
 
