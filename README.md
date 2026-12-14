@@ -17,8 +17,14 @@ they touch your files; the desktop shell and local workspace are the foundation
 that everything else is built on.
 
 > **Project status.** Phases 1 and 2 (desktop workbench and local workspace)
-> and the Phase 3 authenticated FastAPI sidecar are implemented. Model-provider
-> integration and the approval-based agent tool loop remain planned.
+> and Phase 3 (model connectivity) are implemented: the authenticated FastAPI
+> sidecar streams responses from any OpenAI-compatible provider and persists
+> conversation history in SQLite. The approval-based agent tool loop (Phase 4)
+> remains planned.
+
+> **Platform focus.** Windows and macOS are the first-class desktop targets.
+> Existing model connectivity is preserved, but cross-platform IDE workflows
+> take priority before further AI-agent work.
 
 ## Highlights
 
@@ -28,6 +34,10 @@ that everything else is built on.
   editor group, bottom panel, and status bar, all resizable and collapsible.
 - **Real workspace editing** — open any local folder, browse a live tree, and
   create, rename, delete, open, and save real files.
+- **In-workspace search** — search file contents with case options, jump straight
+  to the matching line, and skip `node_modules`, build output and other noise.
+- **Session restore** — reopen the previous workspace with its open editor tabs
+  and active file.
 - **Recent workspaces** — reopen recently used local folders from the welcome
   screen or the File menu.
 - **File icon themes** — Material Icon Theme file and folder icons, with a
@@ -41,12 +51,15 @@ that everything else is built on.
   reordering, multiple cursors, and dirty-state tracking.
 - **Command-driven UI** — full application menu, global keyboard shortcuts,
   command palette (`Ctrl+Shift+P`), and quick open (`Ctrl+P`).
-- **Agent and panel shells** — the secondary agent chat pane and the
-  Problems/Output/Debug/Terminal panel are in place; the agent pane reports
-  authenticated backend connectivity while model integration is pending.
+- **Agent and panel shells** — the secondary agent pane streams live responses
+  from the configured provider, supports cancellation, restores conversation
+  history, and reports clear provider/rate-limit errors. The Problems/Output/
+  Debug/Terminal panel shells are in place.
 - **Authenticated backend sidecar** — Tauri starts FastAPI on loopback with a
   random port and per-launch bearer token; the token is exposed to the UI only
   through Tauri IPC and protected API routes reject missing or invalid tokens.
+- **Conversation persistence** — sessions and messages are stored in a local
+  SQLite database and replayed into the agent pane on reconnect.
 
 ## Workbench at a glance
 
@@ -70,7 +83,7 @@ that everything else is built on.
 
 | Layer        | Technology                                                        |
 | ------------ | ----------------------------------------------------------------- |
-| Desktop shell| Tauri 2 (Rust, WebView2 on Windows)                                |
+| Desktop shell| Tauri 2 (Rust, WebView2 on Windows, WKWebView on macOS)            |
 | Frontend     | React 19, TypeScript, Vite (rolldown-vite)                          |
 | Editor       | Monaco Editor via `@monaco-editor/react`                           |
 | Icons        | `lucide-react`                                                     |
@@ -102,9 +115,10 @@ devpilot-ai-ide/
 ### Prerequisites
 
 - **Node.js** 20+ and npm
-- **Rust** stable toolchain with the MSVC target
-- **Tauri prerequisites** for your OS (WebView2 and the Visual Studio C++
-  build tools on Windows)
+- **Rust** stable toolchain (MSVC target on Windows)
+- **Windows:** WebView2 and the Visual Studio C++ build tools
+- **Windows installer:** NSIS (`choco install nsis`)
+- **macOS:** Xcode Command Line Tools
 - **Python 3.13** and the backend requirements for the authenticated sidecar
 
 ### 1. Install frontend dependencies
@@ -118,7 +132,7 @@ npm --prefix frontend install
 ### 2. Install backend dependencies
 
 Tauri starts the FastAPI sidecar automatically. Its Python environment must
-contain the backend requirements:
+contain the backend requirements. Create it from the repository root:
 
 ```powershell
 cd backend
@@ -128,13 +142,31 @@ python -m pip install -r requirements.txt
 cd ..
 ```
 
+```sh
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+cd ..
+```
+
+Then copy `.env.example` to `backend/.env` and set `MODEL_API_KEY` and
+`MODEL_NAME`. Any OpenAI-compatible endpoint works; point `MODEL_BASE_URL` at
+your provider. The agent pane stays in the `offline`/error state until a provider
+is configured.
+
 ### 3. Run the desktop app
 
-Run the Tauri CLI from the **repository root** — it locates `src-tauri/`
-relative to the root, so `npx tauri dev` from `frontend/` will not work:
+Run the Tauri CLI from the **repository root** so it locates `src-tauri/`:
 
 ```powershell
 .\frontend\node_modules\.bin\tauri.cmd dev
+```
+
+On macOS:
+
+```sh
+./frontend/node_modules/.bin/tauri dev
 ```
 
 Notes:
@@ -154,12 +186,17 @@ Notes:
 ```powershell
 cd "C:\path\to\devpilot-ai-ide"
 npm --prefix frontend install
-.\frontend\node_modules\.bin\tauri.cmd build
+.\frontend\node_modules\.bin\tauri.cmd build --bundles nsis
 ```
 
-The Windows NSIS installer is written to
-`src-tauri\target\release\bundle\nsis\`, and the standalone executable is
-`src-tauri\target\release\devpilot-ai-ide.exe`.
+On macOS, build the app and disk image with:
+
+```sh
+./frontend/node_modules/.bin/tauri build --bundles dmg
+```
+
+Windows NSIS installers and macOS `.app`/`.dmg` bundles are written under
+`src-tauri/target/release/bundle/`.
 
 ### Backend tests
 
@@ -172,6 +209,14 @@ python -m pytest
 `/api/health` is an unauthenticated liveness check. Other `/api` routes require
 the current launch token; the frontend receives it through Tauri IPC.
 
+| Route | Purpose |
+| ----- | ------- |
+| `GET /api/health` | Unauthenticated liveness check |
+| `GET /api/session` | Authenticated connection check |
+| `GET/POST /api/sessions` | List and create conversation sessions |
+| `GET/DELETE /api/sessions/{id}` | Read a session with its messages, or delete it |
+| `POST /api/chat` | Stream an assistant reply as Server-Sent Events |
+
 ## Available scripts
 
 Run these from `frontend/` (or with `npm --prefix frontend run <script>`):
@@ -183,6 +228,9 @@ Run these from `frontend/` (or with `npm --prefix frontend run <script>`):
 | `npm run preview` | Preview the production build locally                 |
 
 ## Keyboard shortcuts
+
+On macOS, the shortcut labels use Command (⌘) and Option (⌥); on Windows they
+use Ctrl and Alt.
 
 | Action                      | Shortcut            |
 | --------------------------- | ------------------- |
@@ -214,12 +262,16 @@ These commands are implemented in `src-tauri/src/lib.rs` and called through
 | `create_dir`     | Create a new directory                                        |
 | `rename_path`    | Rename or move a file or folder                               |
 | `delete_path`    | Delete a file or folder                                       |
+| `search_workspace` | Case-insensitive text search across the workspace           |
 | `watch_workspace`| Watch the workspace recursively and emit change events        |
 
 ## Security model
 
-- API keys and provider settings live only in the backend environment
-  (`backend/.env`), which is git-ignored — never commit real secrets.
+- API keys and provider settings live in the backend environment
+  (`backend/.env`), which is git-ignored, or in the OS credential store via
+  `keyring`. Never commit real secrets.
+- Conversation history and settings are stored locally in SQLite; provider keys
+  are never written to the database or exposed to the frontend.
 - The frontend never talks to a model directly. The backend, not the model,
   is responsible for enforcing permissions and approving actions.
 - File writes use expected-hash checks, and the watcher surfaces external
@@ -238,7 +290,8 @@ These commands are implemented in `src-tauri/src/lib.rs` and called through
 - [x] Real workspace: open folder, live tree, create/rename/delete, save, watcher
 - [x] Monaco tabs with preview/pin, drag reordering, and dirty tracking
 - [x] FastAPI sidecar with per-launch authentication
-- [ ] Model provider integration and the approval-based agent tool loop
+- [x] Model provider integration: streaming chat, cancellation, limits and history
+- [ ] Approval-based agent tool loop (plans, diffs, approvals, audit trail)
 - [ ] Integrated terminal (PTY), in-workspace search, and source control
 - [ ] LSP diagnostics/completions and workspace indexing
 - [ ] Extension system, packaging, and signing
@@ -247,7 +300,9 @@ These commands are implemented in `src-tauri/src/lib.rs` and called through
 
 The full specification lives at
 [`DevPilot_AI_IDE_Project_Documentation_v1.2.pdf`](./DevPilot_AI_IDE_Project_Documentation_v1.2.pdf).
-See also [`src-tauri/README.md`](./src-tauri/README.md) for shell-specific notes.
+See [`docs/IDE_ROADMAP.md`](./docs/IDE_ROADMAP.md) for the Windows/macOS
+implementation sequence and acceptance criteria, and
+[`src-tauri/README.md`](./src-tauri/README.md) for shell-specific notes.
 
 Material Icon Theme assets are provided by
 [`material-icon-theme`](https://github.com/material-extensions/vscode-material-icon-theme)

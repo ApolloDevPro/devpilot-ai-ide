@@ -5,10 +5,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.config import settings
+from app.api.chat import router as chat_router
 from app.api.health import router as health_router
+from app.api.sessions import router as sessions_router
 
 app = FastAPI(title="DevPilot AI IDE backend")
 app.include_router(health_router, prefix="/api")
+app.include_router(sessions_router, prefix="/api")
+app.include_router(chat_router, prefix="/api")
 
 APP_ORIGINS = [
     "http://localhost:5173",
@@ -53,6 +57,6 @@ async def require_per_launch_token(request: Request, call_next):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=APP_ORIGINS,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )

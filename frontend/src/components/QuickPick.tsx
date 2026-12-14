@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { formatShortcutLabel } from "../utils/platform";
 
 export interface QuickPickItem {
   id: string;
@@ -108,7 +109,9 @@ export default function QuickPick({ items, placeholder, onClose }: QuickPickProp
               onClick={() => run(index)}
             >
               <span className="quickpick-label">{item.label}</span>
-              {item.detail && <span className="quickpick-detail">{item.detail}</span>}
+              {item.detail && (
+                <span className="quickpick-detail">{formatShortcutLabel(item.detail)}</span>
+              )}
             </button>
           ))}
         </div>

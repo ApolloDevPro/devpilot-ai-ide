@@ -1,7 +1,34 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import MonacoEditor from "@monaco-editor/react";
+import type { editor as MonacoEditorApi } from "monaco-editor";
 import type { ColorTheme, OpenFile } from "../types";
+import { monaco } from "../monaco";
 import FileIcon, { type FileIconTheme } from "./FileIcon";
+import type { EditorSettings } from "../services/settings";
+import { formatShortcutLabel } from "../utils/platform";
+
+function modelUriForPath(path: string): string {
+  return path.startsWith("untitled:")
+    ? path
+    : `file:///${path.replace(/\\/g, "/").replace(/^\/+/, "")}`;
+}
+
+export interface RevealPosition {
+  path: string;
+  line: number;
+  column: number;
+}
+
+// Imperative editor commands exposed to the workbench so the command palette,
+// menus and keybindings all drive the same Monaco actions.
+export interface EditorActions {
+  find: () => void;
+  replace: () => void;
+  goToLine: () => void;
+  goToSymbol: () => void;
+  formatDocument: () => void;
+  focus: () => void;
+}
 
 interface TabMenuState {
   x: number;
@@ -28,6 +55,9 @@ interface EditorProps {
   onKeepLocalVersion: () => void;
   fileIconTheme: FileIconTheme;
   colorTheme: ColorTheme;
+  settings: EditorSettings;
+  actionsRef?: MutableRefObject<EditorActions | null>;
+  revealPosition?: RevealPosition | null;
 }
 
 export default function Editor({
@@ -49,8 +79,49 @@ export default function Editor({
   onKeepLocalVersion,
   fileIconTheme,
   colorTheme,
+  settings,
+  actionsRef,
+  revealPosition,
 }: EditorProps) {
   const [menu, setMenu] = useState<TabMenuState | null>(null);
+  const editorRef = useRef<MonacoEditorApi.IStandaloneCodeEditor | null>(null);
+  const openModelUrisRef = useRef<Set<string>>(new Set());
+
+  // Dispose Monaco models for files that are no longer open, and all models
+  // on unmount. `@monaco-editor/react` creates a model per `path` but never
+  // disposes the ones for closed tabs, leaking them in Monaco's registry.
+  useEffect(() => {
+    const current = new Set(openFiles.map((file) => modelUriForPath(file.path)));
+    for (const uri of openModelUrisRef.current) {
+      if (!current.has(uri)) {
+        monaco.editor.getModel(monaco.Uri.parse(uri))?.dispose();
+      }
+    }
+    openModelUrisRef.current = current;
+  }, [openFiles]);
+
+  useEffect(() => {
+    return () => {
+      for (const uri of openModelUrisRef.current) {
+        monaco.editor.getModel(monaco.Uri.parse(uri))?.dispose();
+      }
+      openModelUrisRef.current.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!revealPosition || !editorRef.current) return;
+    if (revealPosition.path !== activePath) return;
+    const timer = window.setTimeout(() => {
+      const editor = editorRef.current;
+      if (!editor) return;
+      const position = { lineNumber: revealPosition.line, column: revealPosition.column };
+      editor.revealLineInCenter(revealPosition.line);
+      editor.setPosition(position);
+      editor.focus();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [revealPosition, activePath]);
 
   useEffect(() => {
     if (!menu) return;
@@ -67,6 +138,10 @@ export default function Editor({
   }, [menu]);
 
   const activeFile = openFiles.find((file) => file.path === activePath);
+
+  useEffect(() => {
+    if (!activeFile && actionsRef) actionsRef.current = null;
+  }, [activeFile, actionsRef]);
 
   if (!activeFile) {
     return (
@@ -112,9 +187,7 @@ export default function Editor({
     );
   }
 
-  const modelPath = activeFile.path.startsWith("untitled:")
-    ? activeFile.path
-    : `file:///${activeFile.path.replace(/\\/g, "/").replace(/^\/+/, "")}`;
+  const modelPath = modelUriForPath(activeFile.path);
 
   const menuFile = menu ? openFiles.find((file) => file.path === menu.path) : undefined;
   const menumable = menuFile ? menuFile.path.startsWith("untitled:") : false;
@@ -227,16 +300,31 @@ export default function Editor({
           value={activeFile.content}
           onChange={(value) => onChange(activeFile.path, value ?? "")}
           onMount={(editor) => {
+            editorRef.current = editor;
             editor.onDidChangeCursorPosition(({ position }) => {
               onCursorPosition(position.lineNumber, position.column);
             });
+            if (actionsRef) {
+              actionsRef.current = {
+                find: () => void editor.getAction("actions.find")?.run(),
+                replace: () =>
+                  void editor.getAction("editor.action.startFindReplaceAction")?.run(),
+                goToLine: () => void editor.getAction("editor.action.gotoLine")?.run(),
+                goToSymbol: () =>
+                  void editor.getAction("editor.action.quickOutline")?.run(),
+                formatDocument: () =>
+                  void editor.getAction("editor.action.formatDocument")?.run(),
+                focus: () => editor.focus(),
+              };
+            }
           }}
           options={{
-            minimap: { enabled: true },
+            minimap: { enabled: settings.minimap },
             fontFamily: 'Consolas, "Courier New", monospace',
-            fontSize: 13,
-            tabSize: 2,
-            wordWrap: "on",
+            fontSize: settings.fontSize,
+            tabSize: settings.tabSize,
+            wordWrap: settings.wordWrap ? "on" : "off",
+            lineNumbers: settings.lineNumbers ? "on" : "off",
             scrollBeyondLastLine: false,
             automaticLayout: true,
             smoothScrolling: true,
@@ -253,7 +341,7 @@ export default function Editor({
         >
           <button type="button" role="menuitem" onClick={() => onClose(menu.path)}>
             Close
-            <span className="context-menu-shortcut">Ctrl+W</span>
+            <span className="context-menu-shortcut">{formatShortcutLabel("Ctrl+W")}</span>
           </button>
           <button type="button" role="menuitem" onClick={() => onCloseOthers(menu.path)}>
             Close Others

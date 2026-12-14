@@ -3,6 +3,7 @@
 // window; see isTauri().
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { FileEncoding, FileEol } from "../types";
 
 export interface DirEntry {
   name: string;
@@ -13,10 +14,29 @@ export interface DirEntry {
 export interface FileData {
   content: string;
   hash: string;
+  encoding: FileEncoding;
+  eol: FileEol;
 }
 
 export interface WriteResult {
   hash: string;
+}
+
+export interface SearchMatch {
+  path: string;
+  line: number;
+  column: number;
+  preview: string;
+}
+
+export interface GitFileStatus {
+  status: string;
+  path: string;
+}
+
+export interface GitWorkspaceStatus {
+  branch: string;
+  files: GitFileStatus[];
 }
 
 export function isTauri(): boolean {
@@ -39,8 +59,8 @@ export function readDir(path: string): Promise<DirEntry[]> {
   return invoke<DirEntry[]>("read_dir", { path });
 }
 
-export function readFile(path: string, allowOutside = false): Promise<FileData> {
-  return invoke<FileData>("read_file", { path, allowOutside });
+export function readFile(path: string): Promise<FileData> {
+  return invoke<FileData>("read_file", { path });
 }
 
 export function pathExists(path: string): Promise<boolean> {
@@ -51,9 +71,10 @@ export function writeFile(
   path: string,
   content: string,
   expectedHash: string | null,
-  allowOutside = false
+  encoding: FileEncoding = "utf8",
+  eol: FileEol = "lf"
 ): Promise<WriteResult> {
-  return invoke<WriteResult>("write_file", { path, content, expectedHash, allowOutside });
+  return invoke<WriteResult>("write_file", { path, content, expectedHash, encoding, eol });
 }
 
 export function createFile(path: string): Promise<void> {
@@ -74,6 +95,18 @@ export function deletePath(path: string): Promise<void> {
 
 export function watchWorkspace(root: string): Promise<void> {
   return invoke<void>("watch_workspace", { root });
+}
+
+export function searchWorkspace(
+  query: string,
+  caseSensitive = false,
+  maxResults = 500
+): Promise<SearchMatch[]> {
+  return invoke<SearchMatch[]>("search_workspace", { query, caseSensitive, maxResults });
+}
+
+export function getGitStatus(): Promise<GitWorkspaceStatus> {
+  return invoke<GitWorkspaceStatus>("get_git_status");
 }
 
 export function onFsChange(handler: (paths: string[]) => void): Promise<() => void> {

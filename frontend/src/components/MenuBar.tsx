@@ -3,6 +3,7 @@ import type { PrimaryView } from "./SideBar";
 import type { PanelTab } from "./TerminalPanel";
 import type { FileIconTheme } from "./FileIcon";
 import type { ColorTheme } from "../types";
+import { formatShortcutLabel } from "../utils/platform";
 
 interface MenuAction {
   kind: "action";
@@ -522,7 +523,9 @@ export default function MenuBar({
         >
           <span className="menu-item-check">{entry.checked ? "✓" : ""}</span>
           <span className="menu-item-label">{entry.label}</span>
-          {entry.shortcut && <span className="menu-item-shortcut">{entry.shortcut}</span>}
+          {entry.shortcut && (
+            <span className="menu-item-shortcut">{formatShortcutLabel(entry.shortcut)}</span>
+          )}
         </button>
       );
     });

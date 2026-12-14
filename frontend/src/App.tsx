@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   Files,
   Search,
@@ -14,14 +14,33 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import SideBar, { PrimaryView } from "./components/SideBar";
-import Editor from "./components/Editor";
+import Editor, { type EditorActions, type RevealPosition } from "./components/Editor";
 import MenuBar from "./components/MenuBar";
 import type { FileIconTheme } from "./components/FileIcon";
 import AgentPanel from "./components/AgentPanel";
-import TerminalPanel, { type PanelTab } from "./components/TerminalPanel";
+import TerminalPanel, { type OutputLine, type PanelTab } from "./components/TerminalPanel";
 import QuickPick, { type QuickPickItem } from "./components/QuickPick";
+import SettingsDialog from "./components/SettingsDialog";
 import { languageForPath } from "./utils/language";
+import { baseName, clamp, isSubPath, joinPath, parentDir } from "./utils/paths";
 import type { ColorTheme, OpenFile, WorkspaceFile } from "./types";
+import {
+  loadEditorSettings,
+  normalizeEditorSettings,
+  saveEditorSettings,
+  type EditorSettings,
+} from "./services/settings";
+import {
+  cancelTask,
+  detectToolchains,
+  onTaskExit,
+  onTaskOutput,
+  planForFile,
+  resolveTaskSteps,
+  runTask,
+  type TaskDescriptor,
+  type Toolchain,
+} from "./services/run";
 import {
   isTauri,
   pickFolder,
@@ -37,6 +56,7 @@ import {
   deletePath,
   watchWorkspace,
   onFsChange,
+  type SearchMatch,
 } from "./services/workspace";
 import "./App.css";
 
@@ -50,7 +70,19 @@ const MAX_TREE_DEPTH = 12;
 const RECENT_WORKSPACES_KEY = "devpilot.recentWorkspaces";
 const FILE_ICON_THEME_KEY = "devpilot.fileIconTheme";
 const COLOR_THEME_KEY = "devpilot.colorTheme";
+const SESSION_KEY = "devpilot.session";
 const MAX_RECENT_WORKSPACES = 8;
+
+interface StoredOpenFile {
+  path: string;
+  preview: boolean;
+}
+
+interface StoredSession {
+  root: string;
+  open: StoredOpenFile[];
+  active: string | null;
+}
 
 const IGNORED_NAMES = new Set([
   "node_modules",
@@ -67,20 +99,6 @@ const IGNORED_NAMES = new Set([
   ".vscode",
   ".DS_Store",
 ]);
-
-const clamp = (value: number, min: number, max: number) =>
-  Math.min(max, Math.max(min, value));
-
-const dirSeparator = (path: string) => (path.includes("\\") ? "\\" : "/");
-const joinPath = (dir: string, name: string) =>
-  `${dir.replace(/[\\/]+$/, "")}${dirSeparator(dir)}${name}`;
-const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-const parentDir = (path: string) => {
-  const index = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
-  return index > 0 ? path.slice(0, index) : path;
-};
-const isSubPath = (parent: string, child: string) =>
-  child === parent || child.startsWith(`${parent}\\`) || child.startsWith(`${parent}/`);
 
 const collectPaths = (nodes: WorkspaceFile[], acc: Set<string> = new Set()) => {
   for (const node of nodes) {
@@ -151,6 +169,31 @@ function readColorTheme(): ColorTheme {
   }
 }
 
+function readStoredSession(): StoredSession | null {
+  try {
+    const stored = window.localStorage.getItem(SESSION_KEY);
+    if (!stored) return null;
+    const parsed: unknown = JSON.parse(stored);
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const record = parsed as Record<string, unknown>;
+    if (typeof record.root !== "string" || !Array.isArray(record.open)) return null;
+    const open = record.open.filter(
+      (entry): entry is StoredOpenFile =>
+        typeof entry === "object" &&
+        entry !== null &&
+        typeof (entry as { path?: unknown }).path === "string"
+    );
+    return {
+      root: record.root,
+      open,
+      active: typeof record.active === "string" ? record.active : null,
+    };
+  } catch (error) {
+    console.error("Could not load the previous session.", error);
+    return null;
+  }
+}
+
 async function loadChildren(
   dir: string,
   depth: number,
@@ -209,17 +252,32 @@ const ACTIVITY_ITEMS: { id: PrimaryView; label: string; Icon: LucideIcon }[] = [
   { id: "extensions", label: "Extensions", Icon: Blocks },
 ];
 
+const ENCODING_LABELS: Record<string, string> = {
+  utf8: "UTF-8",
+  "utf8-bom": "UTF-8 BOM",
+  utf16le: "UTF-16 LE",
+  utf16be: "UTF-16 BE",
+};
+
+const EOL_LABELS: Record<string, string> = {
+  lf: "LF",
+  crlf: "CRLF",
+  cr: "CR",
+};
+
 export default function App() {
   const [workspaceRoot, setWorkspaceRoot] = useState<string | null>(null);
   const [tree, setTree] = useState<WorkspaceFile[]>([]);
   const [recentWorkspaces, setRecentWorkspaces] = useState(readRecentWorkspaces);
   const [fileIconTheme, setFileIconTheme] = useState(readFileIconTheme);
   const [colorTheme, setColorTheme] = useState(readColorTheme);
+  const [restoreSession] = useState(readStoredSession);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [workspaceErrors, setWorkspaceErrors] = useState<string[]>([]);
   const [openFiles, setOpenFiles] = useState<OpenFile[]>([]);
   const [activePath, setActivePath] = useState<string | null>(null);
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
+  const [revealPosition, setRevealPosition] = useState<RevealPosition | null>(null);
 
   const [activeView, setActiveView] = useState<PrimaryView>("explorer");
   const [showSidebar, setShowSidebar] = useState(true);
@@ -231,12 +289,22 @@ export default function App() {
   const [sidebarWidth, setSidebarWidth] = useState(240);
   const [secondaryWidth, setSecondaryWidth] = useState(320);
   const [panelHeight, setPanelHeight] = useState(180);
+  const [editorSettings, setEditorSettings] = useState<EditorSettings>(loadEditorSettings);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [toolchains, setToolchains] = useState<Toolchain[]>([]);
+  const [toolchainsLoading, setToolchainsLoading] = useState(false);
+  const [runningTask, setRunningTask] = useState<{ id: string; label: string } | null>(null);
+  const [outputLines, setOutputLines] = useState<OutputLine[]>([]);
 
   const openFilesRef = useRef<OpenFile[]>([]);
   openFilesRef.current = openFiles;
   const shortcutsRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  const editorActionsRef = useRef<EditorActions | null>(null);
+  const runningTaskIdRef = useRef<string | null>(null);
+  const toolchainsPromise = useRef<Promise<Toolchain[]> | null>(null);
   const untitledCounter = useRef(0);
   const refreshTimer = useRef<number | null>(null);
+  const restoreRan = useRef(false);
 
   useEffect(() => {
     try {
@@ -262,9 +330,194 @@ export default function App() {
     }
   }, [colorTheme]);
 
+  useEffect(() => {
+    saveEditorSettings(editorSettings);
+  }, [editorSettings]);
+
   const rootName = workspaceRoot ? baseName(workspaceRoot) : "No Folder Opened";
   const rootPath = tree[0]?.path ?? (workspaceRoot ?? "");
   const activeFile = openFiles.find((file) => file.path === activePath);
+
+  const ensureToolchains = useCallback(() => {
+    if (!toolchainsPromise.current) {
+      setToolchainsLoading(true);
+      toolchainsPromise.current = detectToolchains()
+        .then((list) => {
+          setToolchains(list);
+          return list;
+        })
+        .catch((error) => {
+          console.error("Could not detect toolchains.", error);
+          return [] as Toolchain[];
+        })
+        .finally(() => setToolchainsLoading(false));
+    }
+    return toolchainsPromise.current;
+  }, []);
+
+  const handleRefreshToolchains = useCallback(() => {
+    toolchainsPromise.current = null;
+    void ensureToolchains();
+  }, [ensureToolchains]);
+
+  useEffect(() => {
+    if (activeView === "run") void ensureToolchains();
+  }, [activeView, ensureToolchains]);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+    void (async () => {
+      const unOutput = await onTaskOutput((payload) => {
+        if (payload.taskId !== runningTaskIdRef.current) return;
+        setOutputLines((current) => {
+          const next = [...current, { stream: payload.stream, text: payload.text }];
+          return next.length > 4000 ? next.slice(next.length - 4000) : next;
+        });
+      });
+      const unExit = await onTaskExit((payload) => {
+        if (payload.taskId !== runningTaskIdRef.current) return;
+        runningTaskIdRef.current = null;
+        setRunningTask(null);
+        if (!payload.success && !payload.canceled) {
+          setOutputLines((current) => {
+            const next = [
+              ...current,
+              {
+                stream: "system" as const,
+                text: `[exited with code ${payload.code ?? "unknown"}]\n`,
+              },
+            ];
+            return next.length > 4000 ? next.slice(next.length - 4000) : next;
+          });
+        }
+      });
+      if (disposed) {
+        unOutput();
+        unExit();
+      } else {
+        unlisteners.push(unOutput, unExit);
+      }
+    })();
+    return () => {
+      disposed = true;
+      unlisteners.forEach((unlisten) => unlisten());
+      const running = runningTaskIdRef.current;
+      if (running) void cancelTask(running).catch(() => undefined);
+    };
+  }, []);
+
+  const startTask = useCallback(
+    async (descriptor: TaskDescriptor, mode: "run" | "build") => {
+      if (!workspaceRoot) {
+        window.alert("Open a folder before running a task.");
+        return;
+      }
+      if (runningTaskIdRef.current) {
+        window.alert("A task is already running. Stop it first.");
+        return;
+      }
+      const buildSteps = descriptor.buildSteps ?? [];
+      const steps = mode === "build" ? buildSteps : [...buildSteps, ...descriptor.runSteps];
+      if (steps.length === 0) {
+        window.alert(
+          mode === "build" ? "This task has no build step." : "This task has no run command."
+        );
+        return;
+      }
+      const id = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const resolved = resolveTaskSteps(steps, workspaceRoot, activePath);
+      runningTaskIdRef.current = id;
+      setRunningTask({ id, label: descriptor.label });
+      setOutputLines([]);
+      setPanelTab("output");
+      setShowPanel(true);
+      try {
+        await runTask(id, descriptor.label, descriptor.cwd ?? workspaceRoot, resolved);
+      } catch (error) {
+        runningTaskIdRef.current = null;
+        setRunningTask(null);
+        setOutputLines([{ stream: "stderr", text: `${String(error)}\n` }]);
+      }
+    },
+    [workspaceRoot, activePath]
+  );
+
+  const handleRunActiveFile = useCallback(async () => {
+    const file = openFilesRef.current.find((open) => open.path === activePath);
+    if (!file) {
+      window.alert("Open a file to run it.");
+      return;
+    }
+    if (file.path.startsWith("untitled:")) {
+      window.alert("Save the file before running it.");
+      return;
+    }
+    if (!workspaceRoot) {
+      window.alert("Open a folder to run a file.");
+      return;
+    }
+    const tools = await ensureToolchains();
+    const plan = planForFile(file.path, tools);
+    if (!plan) {
+      window.alert(
+        `No runner is available for ${file.name}.\nAdd one in .devpilot/tasks.json.`
+      );
+      return;
+    }
+    await startTask(plan, "run");
+  }, [activePath, workspaceRoot, ensureToolchains, startTask]);
+
+  const handleBuildActiveFile = useCallback(async () => {
+    const file = openFilesRef.current.find((open) => open.path === activePath);
+    if (!file) {
+      window.alert("Open a file to build it.");
+      return;
+    }
+    if (file.path.startsWith("untitled:")) {
+      window.alert("Save the file before building it.");
+      return;
+    }
+    if (!workspaceRoot) {
+      window.alert("Open a folder to build a file.");
+      return;
+    }
+    const tools = await ensureToolchains();
+    const plan = planForFile(file.path, tools);
+    if (!plan) {
+      window.alert(
+        `No build command is available for ${file.name}.\nAdd one in .devpilot/tasks.json.`
+      );
+      return;
+    }
+    if (!plan.buildSteps?.length) {
+      window.alert(`${file.name} does not need a separate build step.`);
+      return;
+    }
+    await startTask(plan, "build");
+  }, [activePath, workspaceRoot, ensureToolchains, startTask]);
+
+  const handleCancelTask = useCallback(() => {
+    const running = runningTaskIdRef.current;
+    if (running) {
+      void cancelTask(running).catch((error) => {
+        window.alert(`Could not stop the task: ${String(error)}`);
+      });
+    }
+  }, []);
+
+  const handleRunCustomTask = useCallback(
+    (task: TaskDescriptor) => {
+      void startTask(task, "run");
+    },
+    [startTask]
+  );
+
+  const handleShowOutput = useCallback(() => {
+    setPanelTab("output");
+    setShowPanel(true);
+  }, []);
 
   const refreshTree = useCallback(async (root: string) => {
     try {
@@ -324,6 +577,56 @@ export default function App() {
     },
     [workspaceRoot, refreshTree]
   );
+
+  useEffect(() => {
+    if (restoreRan.current || !isTauri() || !restoreSession) return;
+    restoreRan.current = true;
+    void (async () => {
+      await openWorkspaceAt(restoreSession.root);
+      const restored: OpenFile[] = [];
+      for (const entry of restoreSession.open) {
+        try {
+          const data = await readFile(entry.path);
+          restored.push({
+            path: entry.path,
+            name: baseName(entry.path),
+            content: data.content,
+            language: languageForPath(entry.path),
+            modified: false,
+            savedHash: data.hash,
+            encoding: data.encoding,
+            eol: data.eol,
+            preview: entry.preview,
+          });
+        } catch {
+          // Skip files that were deleted or are no longer readable.
+        }
+      }
+      if (restored.length > 0) {
+        setOpenFiles(restored);
+        const preferred = restoreSession.active;
+        setActivePath(
+          preferred && restored.some((file) => file.path === preferred)
+            ? preferred
+            : restored[restored.length - 1].path
+        );
+      }
+    })();
+  }, [openWorkspaceAt, restoreSession]);
+
+  useEffect(() => {
+    if (!workspaceRoot) return;
+    const payload: StoredSession = {
+      root: workspaceRoot,
+      open: openFiles.map((file) => ({ path: file.path, preview: Boolean(file.preview) })),
+      active: activePath,
+    };
+    try {
+      window.localStorage.setItem(SESSION_KEY, JSON.stringify(payload));
+    } catch (error) {
+      console.error("Could not save the editor session.", error);
+    }
+  }, [workspaceRoot, openFiles, activePath]);
 
   const handleOpenFolder = useCallback(async () => {
     if (!isTauri()) {
@@ -385,6 +688,8 @@ export default function App() {
           language: languageForPath(file.name),
           modified: false,
           savedHash: data.hash,
+          encoding: data.encoding,
+          eol: data.eol,
           preview: !pin,
         };
         setOpenFiles((current) => {
@@ -413,6 +718,17 @@ export default function App() {
       }
     },
     [workspaceRoot]
+  );
+
+  const handleOpenSearchMatch = useCallback(
+    async (match: SearchMatch) => {
+      await handleOpenNode(
+        { path: match.path, name: baseName(match.path), isDirectory: false },
+        true
+      );
+      setRevealPosition({ path: match.path, line: match.line, column: match.column });
+    },
+    [handleOpenNode]
   );
 
   const activateTab = useCallback((path: string) => {
@@ -492,7 +808,13 @@ export default function App() {
       if (!workspaceRoot && !file.outsideWorkspace) return;
       try {
         const expected = file.deletedFromDisk ? null : file.savedHash ?? null;
-        const result = await writeFile(path, file.content, expected, file.outsideWorkspace);
+        const result = await writeFile(
+          path,
+          file.content,
+          expected,
+          file.encoding ?? "utf8",
+          file.eol ?? "lf"
+        );
         setOpenFiles((current) =>
           current.map((open) =>
             open.path === path
@@ -534,7 +856,13 @@ export default function App() {
     try {
       const target = await pickSavePath(file.name);
       if (!target) return;
-      const result = await writeFile(target, file.content, null, true);
+      const result = await writeFile(
+        target,
+        file.content,
+        null,
+        file.encoding ?? "utf8",
+        file.eol ?? "lf"
+      );
       const name = baseName(target);
       setOpenFiles((current) =>
         current.map((open) =>
@@ -597,7 +925,7 @@ export default function App() {
       return;
     }
     try {
-      const data = await readFile(file.path, file.outsideWorkspace);
+      const data = await readFile(file.path);
       setOpenFiles((current) =>
         current.map((open) =>
           open.path === file.path
@@ -606,6 +934,8 @@ export default function App() {
                 content: data.content,
                 modified: false,
                 savedHash: data.hash,
+                encoding: data.encoding,
+                eol: data.eol,
                 externalChange: false,
                 deletedFromDisk: false,
               }
@@ -631,7 +961,7 @@ export default function App() {
       return;
     }
     try {
-      const data = await readFile(file.path, file.outsideWorkspace);
+      const data = await readFile(file.path);
       setOpenFiles((current) =>
         current.map((open) =>
           open.path === file.path
@@ -639,6 +969,8 @@ export default function App() {
                 ...open,
                 modified: true,
                 savedHash: data.hash,
+                encoding: data.encoding,
+                eol: data.eol,
                 externalChange: false,
                 deletedFromDisk: false,
               }
@@ -662,6 +994,8 @@ export default function App() {
       content: "",
       language: languageForPath(name),
       modified: false,
+      encoding: "utf8",
+      eol: "lf",
     };
     setOpenFiles((current) => [...current, file]);
     setActivePath(file.path);
@@ -879,11 +1213,60 @@ export default function App() {
   }, []);
 
   shortcutsRef.current = (event) => {
-    if (paletteMode) return;
-    const ctrl = event.ctrlKey || event.metaKey;
-    if (!ctrl) return;
+    if (paletteMode || settingsOpen) return;
     const key = event.key.toLowerCase();
 
+    if (key === "f5") {
+      event.preventDefault();
+      void handleRunActiveFile();
+      return;
+    }
+    if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && key === "f") {
+      event.preventDefault();
+      editorActionsRef.current?.formatDocument();
+      return;
+    }
+    if (event.altKey && !event.ctrlKey && !event.metaKey) {
+      if (key === "z") {
+        event.preventDefault();
+        setEditorSettings((current) => ({ ...current, wordWrap: !current.wordWrap }));
+      }
+      return;
+    }
+
+    const ctrl = event.ctrlKey || event.metaKey;
+    if (!ctrl) return;
+
+    if (event.shiftKey && key === "b") {
+      event.preventDefault();
+      void handleBuildActiveFile();
+      return;
+    }
+    if (!event.shiftKey && key === ",") {
+      event.preventDefault();
+      setSettingsOpen(true);
+      return;
+    }
+    if (!event.shiftKey && key === "g") {
+      event.preventDefault();
+      editorActionsRef.current?.goToLine();
+      return;
+    }
+    if (event.shiftKey && key === "o") {
+      event.preventDefault();
+      editorActionsRef.current?.goToSymbol();
+      return;
+    }
+    if (!event.shiftKey && key === "f") {
+      event.preventDefault();
+      editorActionsRef.current?.find();
+      return;
+    }
+    if (!event.shiftKey && key === "h") {
+      event.preventDefault();
+      editorActionsRef.current?.replace();
+      return;
+    }
     if (!event.shiftKey && key === "s") {
       event.preventDefault();
       handleSave();
@@ -1040,7 +1423,8 @@ export default function App() {
 
   const titleSuffix = `${rootName} — DevPilot AI IDE`;
 
-  const commandItems: QuickPickItem[] = [
+  const commandItems = useMemo<QuickPickItem[]>(
+    () => [
     { id: "file.new", label: "File: New Text File", detail: "Ctrl+N", run: handleNewFile },
     {
       id: "file.openFolder",
@@ -1057,6 +1441,71 @@ export default function App() {
     },
     { id: "file.saveAll", label: "File: Save All", run: handleSaveAll },
     { id: "file.revert", label: "File: Revert File", run: () => void handleRevert() },
+    {
+      id: "edit.find",
+      label: "Edit: Find",
+      detail: "Ctrl+F",
+      run: () => editorActionsRef.current?.find(),
+    },
+    {
+      id: "edit.replace",
+      label: "Edit: Replace",
+      detail: "Ctrl+H",
+      run: () => editorActionsRef.current?.replace(),
+    },
+    {
+      id: "edit.goToLine",
+      label: "Go to Line…",
+      detail: "Ctrl+G",
+      run: () => editorActionsRef.current?.goToLine(),
+    },
+    {
+      id: "edit.goToSymbol",
+      label: "Go to Symbol in File…",
+      detail: "Ctrl+Shift+O",
+      run: () => editorActionsRef.current?.goToSymbol(),
+    },
+    {
+      id: "edit.format",
+      label: "Format Document",
+      detail: "Shift+Alt+F",
+      run: () => editorActionsRef.current?.formatDocument(),
+    },
+    {
+      id: "edit.wordWrap",
+      label: "View: Toggle Word Wrap",
+      detail: "Alt+Z",
+      run: () =>
+        setEditorSettings((current) => ({ ...current, wordWrap: !current.wordWrap })),
+    },
+    {
+      id: "preferences.open",
+      label: "Preferences: Open Settings",
+      detail: "Ctrl+,",
+      run: () => setSettingsOpen(true),
+    },
+    {
+      id: "run.activeFile",
+      label: "Run: Run Active File",
+      detail: "F5",
+      run: () => void handleRunActiveFile(),
+    },
+    {
+      id: "run.buildActiveFile",
+      label: "Run: Build Active File",
+      detail: "Ctrl+Shift+B",
+      run: () => void handleBuildActiveFile(),
+    },
+    {
+      id: "run.stop",
+      label: "Run: Stop Active Task",
+      run: handleCancelTask,
+    },
+    {
+      id: "run.output",
+      label: "View: Output",
+      run: handleShowOutput,
+    },
     {
       id: "file.close",
       label: "View: Close Editor",
@@ -1153,14 +1602,30 @@ export default function App() {
       label: "Help: About",
       run: () => window.alert("DevPilot AI IDE\nVersion 0.1.0"),
     },
-  ];
+    ],
+    [
+      handleNewFile,
+      handleOpenFolder,
+      handleSave,
+      handleSaveAs,
+      handleSaveAll,
+      handleRevert,
+      activePath,
+      handleClose,
+      handleShowView,
+    ]
+  );
 
-  const fileItems: QuickPickItem[] = flattenFiles(tree).map((file) => ({
-    id: `file:${file.path}`,
-    label: file.name,
-    detail: file.path,
-    run: () => void handleOpenNode(file, true),
-  }));
+  const fileItems = useMemo<QuickPickItem[]>(
+    () =>
+      flattenFiles(tree).map((file) => ({
+        id: `file:${file.path}`,
+        label: file.name,
+        detail: file.path,
+        run: () => void handleOpenNode(file, true),
+      })),
+    [tree, handleOpenNode]
+  );
 
   return (
     <div
@@ -1239,7 +1704,12 @@ export default function App() {
           >
             <PanelRight size={16} />
           </button>
-          <button className="layout-button" title="Settings" aria-label="Settings">
+          <button
+            className="layout-button"
+            title="Settings"
+            aria-label="Settings"
+            onClick={() => setSettingsOpen(true)}
+          >
             <Settings size={16} />
           </button>
         </div>
@@ -1272,7 +1742,12 @@ export default function App() {
           <Sparkles size={22} strokeWidth={1.6} />
         </button>
         <div className="activity-spacer" />
-        <button className="activity-button" title="Settings" aria-label="Settings">
+        <button
+          className="activity-button"
+          title="Settings"
+          aria-label="Settings"
+          onClick={() => setSettingsOpen(true)}
+        >
           <Settings size={22} strokeWidth={1.6} />
         </button>
       </aside>
@@ -1282,8 +1757,11 @@ export default function App() {
           view={activeView}
           tree={tree}
           rootName={rootName}
+          workspaceRoot={workspaceRoot}
           activePath={activePath}
+          activeFile={activeFile ?? null}
           onOpenFile={handleOpenNode}
+          onOpenSearchMatch={handleOpenSearchMatch}
           onCreate={handleCreate}
           onRename={handleRename}
           onDelete={handleDelete}
@@ -1291,6 +1769,15 @@ export default function App() {
           workspaceLoading={workspaceLoading}
           workspaceErrors={workspaceErrors}
           fileIconTheme={fileIconTheme}
+          toolchains={toolchains}
+          toolchainsLoading={toolchainsLoading}
+          runningLabel={runningTask?.label ?? null}
+          onRefreshToolchains={handleRefreshToolchains}
+          onRunActiveFile={handleRunActiveFile}
+          onBuildActiveFile={handleBuildActiveFile}
+          onCancelTask={handleCancelTask}
+          onRunCustomTask={handleRunCustomTask}
+          onShowOutput={handleShowOutput}
         />
       </aside>
       <div
@@ -1323,6 +1810,9 @@ export default function App() {
           onKeepLocalVersion={handleKeepLocalVersion}
           fileIconTheme={fileIconTheme}
           colorTheme={colorTheme}
+          settings={editorSettings}
+          actionsRef={editorActionsRef}
+          revealPosition={revealPosition}
         />
       </main>
 
@@ -1353,6 +1843,8 @@ export default function App() {
           activeTab={panelTab}
           onTabChange={setPanelTab}
           onClose={() => setShowPanel(false)}
+          output={outputLines}
+          onClearOutput={() => setOutputLines([])}
         />
       </section>
 
@@ -1388,9 +1880,11 @@ export default function App() {
           {activeFile?.externalChange && !activeFile?.deletedFromDisk && (
             <span className="status-item status-warning">Changed on disk</span>
           )}
-          <span className="status-item">UTF-8</span>
-          <span className="status-item">LF</span>
-          <span className="status-item">Spaces: 2</span>
+          <span className="status-item">
+            {ENCODING_LABELS[activeFile?.encoding ?? "utf8"] ?? "UTF-8"}
+          </span>
+          <span className="status-item">{EOL_LABELS[activeFile?.eol ?? "lf"] ?? "LF"}</span>
+          <span className="status-item">Spaces: {editorSettings.tabSize}</span>
           <span className="status-item">
             Ln {cursor.line}, Col {cursor.column}
           </span>
@@ -1399,6 +1893,18 @@ export default function App() {
           </span>
         </div>
       </footer>
+
+      {settingsOpen && (
+        <SettingsDialog
+          settings={editorSettings}
+          onChange={(next) => setEditorSettings(normalizeEditorSettings(next))}
+          colorTheme={colorTheme}
+          fileIconTheme={fileIconTheme}
+          onColorThemeChange={setColorTheme}
+          onFileIconThemeChange={setFileIconTheme}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
 
       {paletteMode && (
         <QuickPick

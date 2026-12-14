@@ -1,5 +1,9 @@
 export type ColorTheme = "dark" | "light";
 
+export type FileEncoding = "utf8" | "utf8-bom" | "utf16le" | "utf16be";
+
+export type FileEol = "lf" | "crlf" | "cr";
+
 export interface WorkspaceFile {
   path: string;
   name: string;
@@ -18,6 +22,8 @@ export interface OpenFile {
   externalChange?: boolean;
   deletedFromDisk?: boolean;
   outsideWorkspace?: boolean;
+  encoding?: FileEncoding;
+  eol?: FileEol;
 }
 
 export interface CursorPosition {
