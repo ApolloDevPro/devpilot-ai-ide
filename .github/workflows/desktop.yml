@@ -1,8 +1,9 @@
-name: Desktop platform checks
+name: Desktop platform builds
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,7 +12,7 @@ jobs:
   desktop:
     name: ${{ matrix.os }} desktop build
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -20,6 +21,8 @@ jobs:
             bundle: nsis
           - os: macos-latest
             bundle: dmg
+          - os: ubuntu-24.04
+            bundle: deb,appimage
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -37,9 +40,24 @@ jobs:
       - name: Install NSIS
         if: runner.os == 'Windows'
         run: choco install nsis --yes --no-progress
+      - name: Install Linux build prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
       - name: Install frontend dependencies
         run: npm ci --prefix frontend
-      - name: Install backend test dependencies
+      - name: Install backend dependencies (incl. PyInstaller)
         run: python -m pip install -r backend/requirements-dev.txt
       - name: Build frontend
         run: npm --prefix frontend run build
@@ -48,5 +66,13 @@ jobs:
         run: python -m pytest
       - name: Test Tauri shell
         run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Build bundled backend sidecar
+        run: python backend/build_sidecar.py
       - name: Build native installer
         run: npm --prefix frontend exec -- tauri build --bundles ${{ matrix.bundle }}
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: devpilot-${{ matrix.os }}
+          path: src-tauri/target/**/bundle/**
+          if-no-files-found: warn

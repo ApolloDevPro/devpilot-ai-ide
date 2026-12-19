@@ -27,6 +27,8 @@ export interface EditorActions {
   goToLine: () => void;
   goToSymbol: () => void;
   formatDocument: () => void;
+  getSelectedText: () => string;
+  replaceContent: (content: string) => void;
   focus: () => void;
 }
 
@@ -314,13 +316,21 @@ export default function Editor({
                   void editor.getAction("editor.action.quickOutline")?.run(),
                 formatDocument: () =>
                   void editor.getAction("editor.action.formatDocument")?.run(),
+                getSelectedText: () => {
+                  const model = editor.getModel();
+                  const selection = editor.getSelection();
+                  return model && selection ? model.getValueInRange(selection) : "";
+                },
+                replaceContent: (content) => {
+                  editor.getModel()?.setValue(content);
+                },
                 focus: () => editor.focus(),
               };
             }
           }}
           options={{
             minimap: { enabled: settings.minimap },
-            fontFamily: 'Consolas, "Courier New", monospace',
+            fontFamily: 'Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", "Courier New", monospace',
             fontSize: settings.fontSize,
             tabSize: settings.tabSize,
             wordWrap: settings.wordWrap ? "on" : "off",

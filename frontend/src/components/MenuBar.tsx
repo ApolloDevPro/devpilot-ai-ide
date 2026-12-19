@@ -3,6 +3,7 @@ import type { PrimaryView } from "./SideBar";
 import type { PanelTab } from "./TerminalPanel";
 import type { FileIconTheme } from "./FileIcon";
 import type { ColorTheme } from "../types";
+import type { TaskDescriptor } from "../services/run";
 import { formatShortcutLabel } from "../utils/platform";
 
 interface MenuAction {
@@ -53,6 +54,21 @@ export interface MenuBarProps {
   onCloseActive: () => void;
   onCommandPalette: () => void;
   onQuickOpen: () => void;
+  onNewTerminal: () => void;
+  onSplitTerminal: () => void;
+  onSplitTerminalDown: () => void;
+  onDuplicateTerminal: () => void;
+  onToggleTerminalMaximized: () => void;
+  onClearTerminal: () => void;
+  tasks: TaskDescriptor[];
+  runningTaskLabel: string | null;
+  onRunTask: (task: TaskDescriptor) => void;
+  onBuildActiveFile: () => void;
+  onRunSelectedText: () => void;
+  onShowRunningTasks: () => void;
+  onRestartTask: () => void;
+  onCancelTask: () => void;
+  onConfigureTasks: () => void;
 }
 
 const sep: MenuSeparator = { kind: "separator" };
@@ -87,6 +103,21 @@ export default function MenuBar({
   onCloseActive,
   onCommandPalette,
   onQuickOpen,
+  onNewTerminal,
+  onSplitTerminal,
+  onSplitTerminalDown,
+  onDuplicateTerminal,
+  onToggleTerminalMaximized,
+  onClearTerminal,
+  tasks,
+  runningTaskLabel,
+  onRunTask,
+  onBuildActiveFile,
+  onRunSelectedText,
+  onShowRunningTasks,
+  onRestartTask,
+  onCancelTask,
+  onConfigureTasks,
 }: MenuBarProps) {
   const [openIndex, setOpenIndex] = useState<number | null>(null);
   const navRef = useRef<HTMLElement>(null);
@@ -351,6 +382,12 @@ export default function MenuBar({
         },
         {
           kind: "action",
+          label: "Ports",
+          checked: activePanelTab("ports"),
+          onSelect: () => onSelectPanelTab("ports"),
+        },
+        {
+          kind: "action",
           label: "Debug Console",
           shortcut: "Ctrl+Shift+Y",
           checked: activePanelTab("debug"),
@@ -362,6 +399,12 @@ export default function MenuBar({
           shortcut: "Ctrl+`",
           checked: activePanelTab("terminal"),
           onSelect: () => onSelectPanelTab("terminal"),
+        },
+        {
+          kind: "action",
+          label: "Spellchecker",
+          checked: activePanelTab("spellchecker"),
+          onSelect: () => onSelectPanelTab("spellchecker"),
         },
         sep,
         { kind: "action", label: "Word Wrap", shortcut: "Alt+Z", checked: isOn("wordWrap"), onSelect: () => toggle("wordWrap") },
@@ -426,25 +469,54 @@ export default function MenuBar({
     {
       label: "Terminal",
       entries: [
-        { kind: "action", label: "New Terminal", shortcut: "Ctrl+Shift+`" },
-        { kind: "action", label: "Split Terminal", shortcut: "Ctrl+Shift+5" },
+        { kind: "action", label: "New Terminal", shortcut: "Ctrl+Shift+`", onSelect: onNewTerminal },
+        { kind: "action", label: "Split Terminal Right", shortcut: "Ctrl+Shift+5", onSelect: onSplitTerminal },
+        { kind: "action", label: "Split Terminal Down", onSelect: onSplitTerminalDown },
+        { kind: "action", label: "Duplicate Terminal", onSelect: onDuplicateTerminal },
+        { kind: "action", label: "Toggle Maximized Panel", onSelect: onToggleTerminalMaximized },
         sep,
         {
           kind: "action",
           label: "Run Task…",
-          submenu: [{ kind: "action", label: "No tasks configured" }],
+          submenu:
+            tasks.length > 0
+              ? tasks.map((task) => ({
+                  kind: "action" as const,
+                  label: task.label,
+                  onSelect: () => onRunTask(task),
+                }))
+              : [
+                  { kind: "action", label: "No tasks configured", disabled: true },
+                  sep,
+                  { kind: "action", label: "Configure Tasks…", onSelect: onConfigureTasks },
+                ],
         },
-        { kind: "action", label: "Run Build Task…", shortcut: "Ctrl+Shift+B" },
-        { kind: "action", label: "Run Selected Text" },
+        {
+          kind: "action",
+          label: "Run Build Task…",
+          shortcut: "Ctrl+Shift+B",
+          onSelect: onBuildActiveFile,
+        },
+        { kind: "action", label: "Run Selected Text", onSelect: onRunSelectedText },
         sep,
-        { kind: "action", label: "Show Running Tasks…" },
-        { kind: "action", label: "Restart Running Task…" },
-        { kind: "action", label: "Terminate Task…" },
+        { kind: "action", label: "Show Running Tasks…", onSelect: onShowRunningTasks },
+        { kind: "action", label: "Restart Running Task…", onSelect: onRestartTask },
+        {
+          kind: "action",
+          label: "Terminate Task…",
+          title: runningTaskLabel ? `Stop ${runningTaskLabel}` : "No running task",
+          disabled: runningTaskLabel === null,
+          onSelect: onCancelTask,
+        },
         sep,
-        { kind: "action", label: "Configure Tasks…" },
-        { kind: "action", label: "Configure Default Build Task…" },
+        { kind: "action", label: "Configure Tasks…", onSelect: onConfigureTasks },
+        {
+          kind: "action",
+          label: "Configure Default Build Task…",
+          onSelect: onConfigureTasks,
+        },
         sep,
-        { kind: "action", label: "Clear Terminal" },
+        { kind: "action", label: "Clear Terminal", onSelect: onClearTerminal },
         sep,
         {
           kind: "action",

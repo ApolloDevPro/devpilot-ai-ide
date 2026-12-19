@@ -1,3 +1,6 @@
+mod extensions;
+mod terminal;
+
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
@@ -705,24 +708,46 @@ fn watch_workspace(
     Ok(())
 }
 
-fn start_backend(_app: &tauri::AppHandle) -> Result<(Child, BackendConnection), String> {
+// Locates the PyInstaller-frozen backend that Tauri's `externalBin`
+// bundling places next to the app executable (see backend/build_sidecar.py).
+// Absent in development builds, where the venv/system Python fallbacks in
+// `start_backend` are used instead.
+fn bundled_sidecar_executable() -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let name = if cfg!(windows) {
+        "devpilot-backend.exe"
+    } else {
+        "devpilot-backend"
+    };
+    let candidate = exe_dir.join(name);
+    candidate.is_file().then_some(candidate)
+}
+
+fn start_backend(app: &tauri::AppHandle) -> Result<(Child, BackendConnection), String> {
     #[cfg(debug_assertions)]
     let backend_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("backend");
     #[cfg(not(debug_assertions))]
-    let backend_dir = _app
+    let backend_dir = app
         .path()
         .resource_dir()
         .map_err(|error| format!("Could not locate application resources: {error}"))?
         .join("backend");
 
-    if !backend_dir.is_dir() {
+    let sidecar = bundled_sidecar_executable();
+    if !backend_dir.is_dir() && sidecar.is_none() {
         return Err(format!(
             "Backend files were not found at {}",
             backend_dir.display()
         ));
     }
+
+    // Writable per-user data directory for mutable state (the SQLite
+    // database). Tauri resolves the platform-correct location (AppData on
+    // Windows, Application Support on macOS, XDG data on Linux); the backend
+    // creates it on demand.
+    let data_dir = app.path().app_data_dir().ok();
 
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .map_err(|error| format!("Could not reserve a local backend port: {error}"))?;
@@ -738,42 +763,74 @@ fn start_backend(_app: &tauri::AppHandle) -> Result<(Child, BackendConnection), 
     let token = hex::encode(token_bytes);
     let port_arg = port.to_string();
 
-    let mut candidates: Vec<(std::ffi::OsString, Vec<&str>)> = Vec::new();
+    struct SpawnCandidate {
+        program: std::ffi::OsString,
+        args: Vec<String>,
+    }
+    // `python -m uvicorn ...` style candidate (dev/venv/system interpreters).
+    let python_candidate =
+        |program: std::ffi::OsString, prefix_args: &[&str]| -> SpawnCandidate {
+            let mut args: Vec<String> = prefix_args.iter().map(|arg| arg.to_string()).collect();
+            args.extend([
+                "-m".to_string(),
+                "uvicorn".to_string(),
+                "app.main:app".to_string(),
+                "--host".to_string(),
+                "127.0.0.1".to_string(),
+                "--port".to_string(),
+                port_arg.clone(),
+                "--no-access-log".to_string(),
+            ]);
+            SpawnCandidate { program, args }
+        };
+
+    let mut candidates: Vec<SpawnCandidate> = Vec::new();
     if let Some(python) = std::env::var_os("DEVPILOT_PYTHON") {
-        candidates.push((python, vec!["-m"]));
+        candidates.push(python_candidate(python, &[]));
     } else {
+        // Packaged installs: the frozen sidecar binary Tauri placed next to
+        // the app executable. No system Python required.
+        if let Some(sidecar) = &sidecar {
+            candidates.push(SpawnCandidate {
+                program: sidecar.clone().into_os_string(),
+                args: vec![
+                    "--host".to_string(),
+                    "127.0.0.1".to_string(),
+                    "--port".to_string(),
+                    port_arg.clone(),
+                ],
+            });
+        }
         let venv_python = if cfg!(windows) {
             backend_dir.join(".venv").join("Scripts").join("python.exe")
         } else {
             backend_dir.join(".venv").join("bin").join("python")
         };
         if venv_python.is_file() {
-            candidates.push((venv_python.into_os_string(), vec!["-m"]));
+            candidates.push(python_candidate(venv_python.into_os_string(), &[]));
         }
         #[cfg(windows)]
-        candidates.push(("py".into(), vec!["-3.13", "-m"]));
-        candidates.push(("python".into(), vec!["-m"]));
+        candidates.push(python_candidate("py".into(), &["-3.13"]));
+        candidates.push(python_candidate("python".into(), &[]));
         #[cfg(not(windows))]
-        candidates.push(("python3".into(), vec!["-m"]));
+        candidates.push(python_candidate("python3".into(), &[]));
     }
 
     let mut spawn_errors = Vec::new();
-    for (program, prefix_args) in candidates {
-        let mut command = Command::new(&program);
+    for candidate in candidates {
+        let mut command = Command::new(&candidate.program);
         command
-            .args(prefix_args)
-            .arg("uvicorn")
-            .arg("app.main:app")
-            .arg("--host")
-            .arg("127.0.0.1")
-            .arg("--port")
-            .arg(&port_arg)
-            .arg("--no-access-log")
-            .current_dir(&backend_dir)
+            .args(&candidate.args)
             .env("DEVPILOT_API_TOKEN", &token)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        if backend_dir.is_dir() {
+            command.current_dir(&backend_dir);
+        }
+        if let Some(dir) = &data_dir {
+            command.env("DEVPILOT_DATA_DIR", dir);
+        }
 
         match command.spawn() {
             Ok(mut child) => {
@@ -800,12 +857,13 @@ fn start_backend(_app: &tauri::AppHandle) -> Result<(Child, BackendConnection), 
                     },
                 ));
             }
-            Err(error) => spawn_errors.push(format!("{}: {error}", program.to_string_lossy())),
+            Err(error) => spawn_errors
+                .push(format!("{}: {error}", candidate.program.to_string_lossy())),
         }
     }
 
     Err(format!(
-        "Could not start the FastAPI backend. Install its requirements or set DEVPILOT_PYTHON. {}",
+        "Could not start the FastAPI backend. Build the sidecar (backend/build_sidecar.py), install its requirements, or set DEVPILOT_PYTHON. {}",
         spawn_errors.join("; ")
     ))
 }
@@ -1000,6 +1058,19 @@ const TOOLCHAINS: &[ToolchainSpec] = &[
     ToolchainSpec { id: "ghc", name: "GHC", command: "ghc", version_args: &["--version"] },
     ToolchainSpec { id: "runghc", name: "runghc", command: "runghc", version_args: &["--version"] },
     ToolchainSpec { id: "julia", name: "Julia", command: "julia", version_args: &["--version"] },
+    ToolchainSpec { id: "zig", name: "Zig", command: "zig", version_args: &["version"] },
+    ToolchainSpec { id: "nim", name: "Nim", command: "nim", version_args: &["--version"] },
+    ToolchainSpec { id: "crystal", name: "Crystal", command: "crystal", version_args: &["--version"] },
+    ToolchainSpec { id: "scala", name: "Scala", command: "scala", version_args: &["-version"] },
+    ToolchainSpec { id: "groovy", name: "Groovy", command: "groovy", version_args: &["--version"] },
+    ToolchainSpec { id: "ocaml", name: "OCaml", command: "ocaml", version_args: &["-version"] },
+    ToolchainSpec { id: "racket", name: "Racket", command: "racket", version_args: &["--version"] },
+    ToolchainSpec { id: "tclsh", name: "Tcl", command: "tclsh", version_args: &[] },
+    ToolchainSpec { id: "awk", name: "AWK", command: "awk", version_args: &["--version"] },
+    ToolchainSpec { id: "dmd", name: "DMD", command: "dmd", version_args: &["--version"] },
+    ToolchainSpec { id: "ldc2", name: "LDC", command: "ldc2", version_args: &["--version"] },
+    ToolchainSpec { id: "dotnet-script", name: "dotnet-script", command: "dotnet-script", version_args: &["--version"] },
+    ToolchainSpec { id: "cmd", name: "Command Prompt", command: "cmd", version_args: &["/c", "ver"] },
     ToolchainSpec { id: "make", name: "Make", command: "make", version_args: &["--version"] },
     ToolchainSpec { id: "cmake", name: "CMake", command: "cmake", version_args: &["--version"] },
     ToolchainSpec { id: "git", name: "Git", command: "git", version_args: &["--version"] },
@@ -1408,6 +1479,7 @@ pub fn run() {
         .manage(ApprovedPaths::default())
         .manage(BackendRuntime::default())
         .manage(TaskState::default())
+        .manage(terminal::TerminalState::default())
         .setup(|app| {
             if let Ok(mut list) = app.state::<ApprovedPaths>().workspaces.lock() {
                 *list = load_approved_workspaces(app.handle());
@@ -1453,12 +1525,35 @@ pub fn run() {
             get_git_status,
             detect_toolchains,
             run_task,
-            cancel_task
+            cancel_task,
+            terminal::open_external_url,
+            terminal::list_terminal_profiles,
+            terminal::start_terminal,
+            terminal::write_terminal,
+            terminal::resize_terminal,
+            terminal::close_terminal,
+            extensions::extensions_list,
+            extensions::extensions_stage_vsix,
+            extensions::extensions_inspect_staged,
+            extensions::extensions_install_staged,
+            extensions::extensions_discard_staged,
+            extensions::extensions_inspect_vsix,
+            extensions::extensions_install_vsix,
+            extensions::extensions_uninstall,
+            extensions::extensions_set_enabled,
+            extensions::extensions_update_settings,
+            extensions::extensions_set_permissions,
+            extensions::extensions_read_main,
+            extensions::extensions_rollback,
+            extensions::extensions_get_logs,
+            extensions::extensions_clear_logs,
+            extensions::extensions_log
         ])
         .build(tauri::generate_context!())
         .expect("error while building DevPilot AI IDE")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
+                terminal::close_all(&app_handle.state::<terminal::TerminalState>());
                 let state = app_handle.state::<BackendRuntime>();
                 match state.child.lock() {
                     Ok(mut child) => {
@@ -1564,11 +1659,16 @@ mod task_runner_tests {
 
     #[test]
     fn substitutes_task_placeholders() {
-        let temp = Path::new("/tmp/devpilot-task");
-        let root = Path::new("/workspace");
-        let value = substitute_task_value("{workspace}/src/{tmp}/main{exe}", temp, root);
-        assert!(value.starts_with("/workspace/src/"));
-        assert!(value.contains("/tmp/devpilot-task/main"));
+        // Built from temp_dir() so the expectations hold on Windows too,
+        // where Path rendering uses backslashes instead of forward slashes.
+        let temp = std::env::temp_dir().join("devpilot-task");
+        let root = std::env::temp_dir().join("workspace");
+        let value = substitute_task_value("{workspace}/src/{tmp}/main{exe}", &temp, &root);
+        assert!(value.starts_with(&root.to_string_lossy().to_string()));
+        assert!(value.contains("devpilot-task"));
+        assert!(!value.contains("{exe}"));
+        assert!(!value.contains("{tmp}"));
+        assert!(!value.contains("{workspace}"));
     }
 
     #[test]

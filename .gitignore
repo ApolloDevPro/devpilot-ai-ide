@@ -13,3 +13,7 @@ src-tauri/target/
 *.db
 *.sqlite
 .DS_Store
+# PyInstaller sidecar build outputs (regenerate with backend/build_sidecar.py)
+backend/dist-sidecar/
+backend/build-sidecar/
+src-tauri/binaries/devpilot-backend-*

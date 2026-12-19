@@ -22,3 +22,6 @@ notify = "6"
 sha2 = "0.10"
 hex = "0.4"
 getrandom = "0.3"
+portable-pty = "0.9.0"
+zip = { version = "=2.2.2", default-features = false, features = ["deflate"] }
+semver = "1"

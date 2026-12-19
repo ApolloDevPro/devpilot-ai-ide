@@ -11,6 +11,9 @@ import {
   PanelLeft,
   PanelRight,
   PanelBottom,
+  AlertTriangle,
+  CheckCircle2,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import SideBar, { PrimaryView } from "./components/SideBar";
@@ -21,9 +24,26 @@ import AgentPanel from "./components/AgentPanel";
 import TerminalPanel, { type OutputLine, type PanelTab } from "./components/TerminalPanel";
 import QuickPick, { type QuickPickItem } from "./components/QuickPick";
 import SettingsDialog from "./components/SettingsDialog";
+import ExtensionEditorPage from "./components/extensions/ExtensionEditorPage";
 import { languageForPath } from "./utils/language";
 import { baseName, clamp, isSubPath, joinPath, parentDir } from "./utils/paths";
 import type { ColorTheme, OpenFile, WorkspaceFile } from "./types";
+import type {
+  ExtensionEditorTarget,
+  ExtensionNotification,
+  RuntimeCommand,
+} from "./types/extensions";
+import {
+  configureExtensionRuntime,
+  executeExtensionCommand,
+  getRegisteredExtensionCommands,
+  initializeExtensionRuntime,
+  notifyLanguageActivation,
+  pushExtensionNotification,
+  setBuiltinCommandHandler,
+  subscribeExtensionCommands,
+  subscribeExtensionNotifications,
+} from "./services/extensions/extensionRuntime";
 import {
   loadEditorSettings,
   normalizeEditorSettings,
@@ -33,6 +53,7 @@ import {
 import {
   cancelTask,
   detectToolchains,
+  loadCustomTasks,
   onTaskExit,
   onTaskOutput,
   planForFile,
@@ -284,6 +305,21 @@ export default function App() {
   const [showSecondary, setShowSecondary] = useState(true);
   const [showPanel, setShowPanel] = useState(true);
   const [panelTab, setPanelTab] = useState<PanelTab>("terminal");
+  const [terminalFocusSignal, setTerminalFocusSignal] = useState(0);
+  const [terminalFocused, setTerminalFocused] = useState(false);
+  const [newTerminalSignal, setNewTerminalSignal] = useState(0);
+  const [splitTerminalSignal, setSplitTerminalSignal] = useState(0);
+  const [splitDownTerminalSignal, setSplitDownTerminalSignal] = useState(0);
+  const [duplicateTerminalSignal, setDuplicateTerminalSignal] = useState(0);
+  const [maximizeTerminalSignal, setMaximizeTerminalSignal] = useState(0);
+  const [clearTerminalSignal, setClearTerminalSignal] = useState(0);
+  const [terminalCommandRequest, setTerminalCommandRequest] = useState<{
+    id: number;
+    command: string;
+  } | null>(null);
+  const [extensionToasts, setExtensionToasts] = useState<ExtensionNotification[]>([]);
+  const [extensionCommands, setExtensionCommands] = useState<RuntimeCommand[]>([]);
+  const [extensionPage, setExtensionPage] = useState<ExtensionEditorTarget | null>(null);
   const [paletteMode, setPaletteMode] = useState<"commands" | "files" | null>(null);
 
   const [sidebarWidth, setSidebarWidth] = useState(240);
@@ -294,6 +330,7 @@ export default function App() {
   const [toolchains, setToolchains] = useState<Toolchain[]>([]);
   const [toolchainsLoading, setToolchainsLoading] = useState(false);
   const [runningTask, setRunningTask] = useState<{ id: string; label: string } | null>(null);
+  const [customTasks, setCustomTasks] = useState<TaskDescriptor[]>([]);
   const [outputLines, setOutputLines] = useState<OutputLine[]>([]);
 
   const openFilesRef = useRef<OpenFile[]>([]);
@@ -301,6 +338,7 @@ export default function App() {
   const shortcutsRef = useRef<(event: KeyboardEvent) => void>(() => {});
   const editorActionsRef = useRef<EditorActions | null>(null);
   const runningTaskIdRef = useRef<string | null>(null);
+  const lastTaskRef = useRef<{ descriptor: TaskDescriptor; mode: "run" | "build" } | null>(null);
   const toolchainsPromise = useRef<Promise<Toolchain[]> | null>(null);
   const untitledCounter = useRef(0);
   const refreshTimer = useRef<number | null>(null);
@@ -337,6 +375,9 @@ export default function App() {
   const rootName = workspaceRoot ? baseName(workspaceRoot) : "No Folder Opened";
   const rootPath = tree[0]?.path ?? (workspaceRoot ?? "");
   const activeFile = openFiles.find((file) => file.path === activePath);
+  const activeFileRef = useRef<OpenFile | undefined>(activeFile);
+  activeFileRef.current = activeFile;
+  const activeLanguage = activeFile ? languageForPath(activeFile.path) : undefined;
 
   const ensureToolchains = useCallback(() => {
     if (!toolchainsPromise.current) {
@@ -359,6 +400,19 @@ export default function App() {
     toolchainsPromise.current = null;
     void ensureToolchains();
   }, [ensureToolchains]);
+
+  const refreshCustomTasks = useCallback(async () => {
+    if (!workspaceRoot || !isTauri()) {
+      setCustomTasks([]);
+      return;
+    }
+    const { tasks } = await loadCustomTasks(workspaceRoot);
+    setCustomTasks(tasks);
+  }, [workspaceRoot]);
+
+  useEffect(() => {
+    void refreshCustomTasks();
+  }, [refreshCustomTasks]);
 
   useEffect(() => {
     if (activeView === "run") void ensureToolchains();
@@ -426,6 +480,7 @@ export default function App() {
         );
         return;
       }
+      lastTaskRef.current = { descriptor, mode };
       const id = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const resolved = resolveTaskSteps(steps, workspaceRoot, activePath);
       runningTaskIdRef.current = id;
@@ -498,6 +553,32 @@ export default function App() {
     await startTask(plan, "build");
   }, [activePath, workspaceRoot, ensureToolchains, startTask]);
 
+  const handleRunSelectedText = useCallback(() => {
+    const text = editorActionsRef.current?.getSelectedText().trim();
+    if (!text) {
+      window.alert("Select text in the editor to run.");
+      return;
+    }
+    if (!workspaceRoot) {
+      window.alert("Open a folder before running a task.");
+      return;
+    }
+    const isWindows =
+      typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+    const descriptor: TaskDescriptor = {
+      label: "Selected Text",
+      runSteps: [
+        {
+          program: isWindows ? "cmd" : "sh",
+          args: isWindows ? ["/c", text] : ["-c", text],
+        },
+      ],
+      source: "custom",
+      cwd: workspaceRoot,
+    };
+    void startTask(descriptor, "run");
+  }, [startTask, workspaceRoot]);
+
   const handleCancelTask = useCallback(() => {
     const running = runningTaskIdRef.current;
     if (running) {
@@ -513,6 +594,31 @@ export default function App() {
     },
     [startTask]
   );
+
+  const handleRestartTask = useCallback(async () => {
+    const last = lastTaskRef.current;
+    if (!last) {
+      window.alert("No task has been run yet.");
+      return;
+    }
+    const running = runningTaskIdRef.current;
+    if (running) {
+      try {
+        await cancelTask(running);
+      } catch (error) {
+        window.alert(`Could not stop the task: ${String(error)}`);
+        return;
+      }
+      for (let attempt = 0; attempt < 100 && runningTaskIdRef.current; attempt += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 50));
+      }
+      if (runningTaskIdRef.current) {
+        window.alert("The running task did not stop in time.");
+        return;
+      }
+    }
+    await startTask(last.descriptor, last.mode);
+  }, [startTask]);
 
   const handleShowOutput = useCallback(() => {
     setPanelTab("output");
@@ -730,6 +836,47 @@ export default function App() {
     },
     [handleOpenNode]
   );
+
+  const handleOpenFileFromTerminal = useCallback(
+    async (path: string, line?: number, column?: number) => {
+      await handleOpenNode({ path, name: baseName(path), isDirectory: false }, true);
+      if (line) setRevealPosition({ path, line, column: column ?? 1 });
+    },
+    [handleOpenNode]
+  );
+
+  const handleConfigureTasks = useCallback(async () => {
+    if (!workspaceRoot) {
+      window.alert("Open a folder to configure tasks.");
+      return;
+    }
+    const tasksDir = joinPath(workspaceRoot, ".devpilot");
+    const tasksPath = joinPath(tasksDir, "tasks.json");
+    try {
+      if (!(await pathExists(tasksDir))) await fsCreateDir(tasksDir);
+      if (!(await pathExists(tasksPath))) {
+        const template = `${JSON.stringify(
+          {
+            tasks: [
+              {
+                label: "Example",
+                command: "npm",
+                args: ["run", "build"],
+              },
+            ],
+          },
+          null,
+          2
+        )}\n`;
+        await writeFile(tasksPath, template, null);
+        await refreshTree(workspaceRoot);
+      }
+      await handleOpenNode({ path: tasksPath, name: "tasks.json", isDirectory: false }, true);
+      await refreshCustomTasks();
+    } catch (error) {
+      window.alert(`Could not open tasks.json: ${String(error)}`);
+    }
+  }, [workspaceRoot, handleOpenNode, refreshTree, refreshCustomTasks]);
 
   const activateTab = useCallback((path: string) => {
     setActivePath(path);
@@ -1156,6 +1303,8 @@ export default function App() {
             );
           });
       }
+      const tasksPath = joinPath(joinPath(workspaceRoot, ".devpilot"), "tasks.json");
+      if (paths.some((changed) => changed === tasksPath)) void refreshCustomTasks();
       if (refreshTimer.current) window.clearTimeout(refreshTimer.current);
       refreshTimer.current = window.setTimeout(() => {
         void refreshTree(workspaceRoot);
@@ -1169,7 +1318,7 @@ export default function App() {
       unlisten?.();
       if (refreshTimer.current) window.clearTimeout(refreshTimer.current);
     };
-  }, [workspaceRoot, refreshTree]);
+  }, [workspaceRoot, refreshTree, refreshCustomTasks]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -1212,9 +1361,61 @@ export default function App() {
     setShowSidebar(true);
   }, []);
 
+  const createNewTerminal = useCallback(() => {
+    setShowPanel(true);
+    setPanelTab("terminal");
+    setTerminalFocusSignal((value) => value + 1);
+    setNewTerminalSignal((value) => value + 1);
+  }, []);
+
+  const splitTerminal = useCallback(() => {
+    setShowPanel(true);
+    setPanelTab("terminal");
+    setSplitTerminalSignal((value) => value + 1);
+  }, []);
+
+  const splitTerminalDown = useCallback(() => {
+    setShowPanel(true);
+    setPanelTab("terminal");
+    setSplitDownTerminalSignal((value) => value + 1);
+  }, []);
+
+  const duplicateTerminal = useCallback(() => {
+    setShowPanel(true);
+    setPanelTab("terminal");
+    setDuplicateTerminalSignal((value) => value + 1);
+  }, []);
+
+  const toggleTerminalMaximized = useCallback(() => {
+    setShowPanel(true);
+    setPanelTab("terminal");
+    setMaximizeTerminalSignal((value) => value + 1);
+  }, []);
+
+  const clearTerminal = useCallback(() => {
+    setShowPanel(true);
+    setPanelTab("terminal");
+    setClearTerminalSignal((value) => value + 1);
+  }, []);
+
   shortcutsRef.current = (event) => {
     if (paletteMode || settingsOpen) return;
     const key = event.key.toLowerCase();
+
+    // While the shell has focus, keys it needs (Ctrl+S, Ctrl+F, Ctrl+W, ...)
+    // go to the shell instead of triggering the matching editor command.
+    // Panel/palette shortcuts still work, matching VS Code.
+    const target = event.target;
+    const inTerminal =
+      target instanceof Element && target.closest(".terminal-host") !== null;
+    if (
+      inTerminal &&
+      !event.shiftKey &&
+      (event.ctrlKey || event.metaKey) &&
+      ["f", "h", "s", "w", "n", "g"].includes(key)
+    ) {
+      return;
+    }
 
     if (key === "f5") {
       event.preventDefault();
@@ -1297,10 +1498,26 @@ export default function App() {
       setShowPanel((value) => !value);
       return;
     }
-    if (key === "`") {
+    if (event.shiftKey && event.code === "Digit5") {
       event.preventDefault();
-      setShowPanel(true);
-      setPanelTab("terminal");
+      splitTerminal();
+      return;
+    }
+    if (event.code === "Backquote") {
+      event.preventDefault();
+      if (event.shiftKey) {
+        createNewTerminal();
+        return;
+      }
+      if (!showPanel || panelTab !== "terminal") {
+        setShowPanel(true);
+        setPanelTab("terminal");
+        setTerminalFocusSignal((value) => value + 1);
+      } else if (!terminalFocused) {
+        setTerminalFocusSignal((value) => value + 1);
+      } else {
+        setShowPanel(false);
+      }
       return;
     }
     if (event.shiftKey && key === "p") {
@@ -1422,6 +1639,94 @@ export default function App() {
   } as CSSProperties;
 
   const titleSuffix = `${rootName} — DevPilot AI IDE`;
+
+  useEffect(() => {
+    void initializeExtensionRuntime();
+  }, []);
+
+  useEffect(() => {
+    configureExtensionRuntime({
+      workspaceRoot,
+      getActiveEditor: () => {
+        const file = activeFileRef.current;
+        if (!file) return undefined;
+        return {
+          path: file.path,
+          languageId: languageForPath(file.path),
+          language: languageForPath(file.path),
+          selectedText: editorActionsRef.current?.getSelectedText() ?? "",
+          content: file.content,
+        };
+      },
+      getSelectedText: () => editorActionsRef.current?.getSelectedText() ?? "",
+      applyEditorEdit: (content) => {
+        editorActionsRef.current?.replaceContent(content);
+      },
+      runInTerminal: (command) => {
+        setShowPanel(true);
+        setPanelTab("terminal");
+        setTerminalCommandRequest({
+          id: Date.now(),
+          command,
+        });
+      },
+    });
+  }, [workspaceRoot]);
+
+  useEffect(() => {
+    if (!activeLanguage) return;
+    void notifyLanguageActivation(activeLanguage);
+  }, [activeLanguage]);
+
+  // Opening a file in the editor replaces the extension details page so the
+  // editor remains the primary surface for source code.
+  useEffect(() => {
+    setExtensionPage(null);
+  }, [activePath]);
+
+  useEffect(() => {
+    const update = () => setExtensionCommands(getRegisteredExtensionCommands());
+    update();
+    return subscribeExtensionCommands(update);
+  }, []);
+
+  useEffect(
+    () =>
+      subscribeExtensionNotifications((notification) => {
+        setExtensionToasts((current) => [...current.slice(-3), notification]);
+      }),
+    []
+  );
+
+  useEffect(() => {
+    if (extensionToasts.length === 0) return;
+    const timer = window.setTimeout(() => {
+      setExtensionToasts((current) => current.slice(1));
+    }, 7000);
+    return () => window.clearTimeout(timer);
+  }, [extensionToasts]);
+
+  useEffect(() => {
+    setBuiltinCommandHandler((command) => {
+      switch (command) {
+        case "workbench.action.files.save":
+          handleSave();
+          return true;
+        case "workbench.action.files.openFolder":
+          void handleOpenFolder();
+          return true;
+        case "workbench.action.find":
+          editorActionsRef.current?.find();
+          return true;
+        case "workbench.action.showCommands":
+          setPaletteMode("commands");
+          return true;
+        default:
+          throw new Error(`Command '${command}' is not available.`);
+      }
+    });
+    return () => setBuiltinCommandHandler(null);
+  }, [handleSave, handleOpenFolder]);
 
   const commandItems = useMemo<QuickPickItem[]>(
     () => [
@@ -1580,6 +1885,14 @@ export default function App() {
       },
     },
     {
+      id: "panel.ports",
+      label: "View: Ports",
+      run: () => {
+        setPanelTab("ports");
+        setShowPanel(true);
+      },
+    },
+    {
       id: "panel.debug",
       label: "View: Debug Console",
       detail: "Ctrl+Shift+Y",
@@ -1595,13 +1908,68 @@ export default function App() {
       run: () => {
         setPanelTab("terminal");
         setShowPanel(true);
+        setTerminalFocusSignal((value) => value + 1);
       },
+    },
+    {
+      id: "panel.spellchecker",
+      label: "Spellchecker: Show",
+      run: () => {
+        setPanelTab("spellchecker");
+        setShowPanel(true);
+      },
+    },
+    {
+      id: "terminal.new",
+      label: "Terminal: Create New Terminal",
+      detail: "Ctrl+Shift+`",
+      run: createNewTerminal,
+    },
+    {
+      id: "terminal.split",
+      label: "Terminal: Split Terminal Right",
+      detail: "Ctrl+Shift+5",
+      run: splitTerminal,
+    },
+    {
+      id: "terminal.splitDown",
+      label: "Terminal: Split Terminal Down",
+      run: splitTerminalDown,
+    },
+    {
+      id: "terminal.duplicate",
+      label: "Terminal: Duplicate Terminal",
+      run: duplicateTerminal,
+    },
+    {
+      id: "terminal.toggleMaximized",
+      label: "Terminal: Toggle Maximized Panel",
+      run: toggleTerminalMaximized,
+    },
+    {
+      id: "terminal.clear",
+      label: "Terminal: Clear",
+      run: clearTerminal,
     },
     {
       id: "help.about",
       label: "Help: About",
       run: () => window.alert("DevPilot AI IDE\nVersion 0.1.0"),
     },
+    ...extensionCommands.map((command) => ({
+      id: `extension:${command.extensionId}:${command.command}`,
+      label: `${command.extensionName}: ${command.title}`,
+      detail: command.command,
+      run: () => {
+        void executeExtensionCommand(command.command).catch((error: unknown) => {
+          pushExtensionNotification(
+            "error",
+            error instanceof Error ? error.message : String(error),
+            command.extensionId
+          );
+        });
+      },
+    })),
     ],
     [
       handleNewFile,
@@ -1613,6 +1981,13 @@ export default function App() {
       activePath,
       handleClose,
       handleShowView,
+      createNewTerminal,
+      splitTerminal,
+      splitTerminalDown,
+      duplicateTerminal,
+      toggleTerminalMaximized,
+      clearTerminal,
+      extensionCommands,
     ]
   );
 
@@ -1672,6 +2047,24 @@ export default function App() {
           }}
           onCommandPalette={() => setPaletteMode("commands")}
           onQuickOpen={() => setPaletteMode("files")}
+          onNewTerminal={createNewTerminal}
+          onSplitTerminal={splitTerminal}
+          onSplitTerminalDown={splitTerminalDown}
+          onDuplicateTerminal={duplicateTerminal}
+          onToggleTerminalMaximized={toggleTerminalMaximized}
+          onClearTerminal={clearTerminal}
+          tasks={customTasks}
+          runningTaskLabel={runningTask?.label ?? null}
+          onRunTask={handleRunCustomTask}
+          onBuildActiveFile={() => void handleBuildActiveFile()}
+          onRunSelectedText={handleRunSelectedText}
+          onShowRunningTasks={() => {
+            handleShowView("run");
+            handleShowOutput();
+          }}
+          onRestartTask={() => void handleRestartTask()}
+          onCancelTask={handleCancelTask}
+          onConfigureTasks={() => void handleConfigureTasks()}
         />
         <div className="toolbar-title" title={activeFile ? activeFile.path : rootName}>
           {activeFile ? `${activeFile.name} — ${titleSuffix}` : titleSuffix}
@@ -1778,6 +2171,7 @@ export default function App() {
           onCancelTask={handleCancelTask}
           onRunCustomTask={handleRunCustomTask}
           onShowOutput={handleShowOutput}
+          onOpenExtension={setExtensionPage}
         />
       </aside>
       <div
@@ -1791,29 +2185,36 @@ export default function App() {
       />
 
       <main className="editor-area">
-        <Editor
-          openFiles={openFiles}
-          activePath={activePath}
-          onChange={handleChange}
-          onActivate={activateTab}
-          onClose={handleClose}
-          onCloseOthers={handleCloseOthers}
-          onCloseAll={handleCloseAll}
-          onReorder={handleReorderTabs}
-          onRename={handleRenameTab}
-          onCursorPosition={(line, column) => setCursor({ line, column })}
-          onOpenFolder={handleOpenFolder}
-          showWelcome={!workspaceRoot}
-          recentWorkspaces={recentWorkspaces}
-          onOpenRecent={handleOpenRecent}
-          onReloadExternalChange={handleRevert}
-          onKeepLocalVersion={handleKeepLocalVersion}
-          fileIconTheme={fileIconTheme}
-          colorTheme={colorTheme}
-          settings={editorSettings}
-          actionsRef={editorActionsRef}
-          revealPosition={revealPosition}
-        />
+        {extensionPage ? (
+          <ExtensionEditorPage
+            target={extensionPage}
+            onClose={() => setExtensionPage(null)}
+          />
+        ) : (
+          <Editor
+            openFiles={openFiles}
+            activePath={activePath}
+            onChange={handleChange}
+            onActivate={activateTab}
+            onClose={handleClose}
+            onCloseOthers={handleCloseOthers}
+            onCloseAll={handleCloseAll}
+            onReorder={handleReorderTabs}
+            onRename={handleRenameTab}
+            onCursorPosition={(line, column) => setCursor({ line, column })}
+            onOpenFolder={handleOpenFolder}
+            showWelcome={!workspaceRoot}
+            recentWorkspaces={recentWorkspaces}
+            onOpenRecent={handleOpenRecent}
+            onReloadExternalChange={handleRevert}
+            onKeepLocalVersion={handleKeepLocalVersion}
+            fileIconTheme={fileIconTheme}
+            colorTheme={colorTheme}
+            settings={editorSettings}
+            actionsRef={editorActionsRef}
+            revealPosition={revealPosition}
+          />
+        )}
       </main>
 
       <div
@@ -1845,6 +2246,18 @@ export default function App() {
           onClose={() => setShowPanel(false)}
           output={outputLines}
           onClearOutput={() => setOutputLines([])}
+          workspaceRoot={workspaceRoot}
+          focusSignal={terminalFocusSignal}
+          newTerminalSignal={newTerminalSignal}
+          splitSignal={splitTerminalSignal}
+          splitDownSignal={splitDownTerminalSignal}
+          duplicateSignal={duplicateTerminalSignal}
+          maximizeSignal={maximizeTerminalSignal}
+          clearSignal={clearTerminalSignal}
+          runCommandRequest={terminalCommandRequest}
+          colorTheme={colorTheme}
+          onTerminalFocusChange={setTerminalFocused}
+          onOpenFile={handleOpenFileFromTerminal}
         />
       </section>
 
@@ -1914,6 +2327,37 @@ export default function App() {
           }
           onClose={() => setPaletteMode(null)}
         />
+      )}
+
+      {extensionToasts.length > 0 && (
+        <div className="ext-toast-stack" role="region" aria-label="Extension notifications">
+          {extensionToasts.map((toast) => (
+            <div key={toast.id} className={`ext-toast ${toast.kind}`}>
+              {toast.kind === "info" ? (
+                <CheckCircle2 size={14} />
+              ) : (
+                <AlertTriangle size={14} />
+              )}
+              <div className="ext-toast-body">
+                <span>{toast.message}</span>
+                {toast.extensionId && (
+                  <small>{toast.extensionId}</small>
+                )}
+              </div>
+              <button
+                type="button"
+                aria-label="Dismiss notification"
+                onClick={() =>
+                  setExtensionToasts((current) =>
+                    current.filter((item) => item.id !== toast.id)
+                  )
+                }
+              >
+                <X size={12} />
+              </button>
+            </div>
+          ))}
+        </div>
       )}
     </div>
   );

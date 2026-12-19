@@ -2,6 +2,7 @@ import Explorer from "./Explorer";
 import SearchPanel from "./SearchPanel";
 import SourceControlPanel from "./SourceControlPanel";
 import RunPanel from "./RunPanel";
+import ExtensionsSidebar from "./extensions/ExtensionsSidebar";
 import type { FileIconTheme } from "./FileIcon";
 import type { SearchMatch } from "../services/workspace";
 import type { TaskDescriptor, Toolchain } from "../services/run";
@@ -13,22 +14,6 @@ export type PrimaryView =
   | "source-control"
   | "run"
   | "extensions";
-
-const VIEW_TITLES: Record<PrimaryView, string> = {
-  explorer: "EXPLORER",
-  search: "SEARCH",
-  "source-control": "SOURCE CONTROL",
-  run: "RUN AND DEBUG",
-  extensions: "EXTENSIONS",
-};
-
-const PLACEHOLDERS: Record<
-  Exclude<PrimaryView, "explorer" | "search" | "source-control" | "run">,
-  string
-> = {
-  extensions:
-    "The extension system is planned for Phase 9. No extensions are installed.",
-};
 
 interface SideBarProps {
   view: PrimaryView;
@@ -59,11 +44,12 @@ interface SideBarProps {
   onCancelTask: () => void;
   onRunCustomTask: (task: TaskDescriptor) => void;
   onShowOutput: () => void;
+  onOpenExtension: (target: import("../types/extensions").ExtensionEditorTarget) => void;
 }
 
 // The Primary Side Bar hosts the dynamic views (Explorer, Search, Source
-// Control, Run and Debug, Extensions). Explorer, Search, Source Control and
-// Run are functional; Extensions renders an informative placeholder.
+// Control, Run and Debug, Extensions). Each view is backed by its own service
+// layer; Extensions uses the extension manager and runtime.
 export default function SideBar({
   view,
   tree,
@@ -89,6 +75,7 @@ export default function SideBar({
   onCancelTask,
   onRunCustomTask,
   onShowOutput,
+  onOpenExtension,
 }: SideBarProps) {
   if (view === "explorer") {
     return (
@@ -141,9 +128,10 @@ export default function SideBar({
   }
 
   return (
-    <div className="sidebar-shell">
-      <div className="sidebar-heading">{VIEW_TITLES[view]}</div>
-      <div className="sidebar-placeholder">{PLACEHOLDERS[view]}</div>
-    </div>
+    <ExtensionsSidebar
+      workspaceRoot={workspaceRoot}
+      tree={tree}
+      onOpenExtension={onOpenExtension}
+    />
   );
 }

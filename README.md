@@ -22,9 +22,10 @@ that everything else is built on.
 > conversation history in SQLite. The approval-based agent tool loop (Phase 4)
 > remains planned.
 
-> **Platform focus.** Windows and macOS are the first-class desktop targets.
-> Existing model connectivity is preserved, but cross-platform IDE workflows
-> take priority before further AI-agent work.
+> **Platform focus.** Windows, macOS and Linux are first-class desktop targets
+> (NSIS installer, `.dmg`, and `.deb`/AppImage respectively, built by CI on
+> `.github/workflows/desktop.yml`). Existing model connectivity is preserved,
+> but cross-platform IDE workflows take priority before further AI-agent work.
 
 ## Highlights
 
@@ -51,10 +52,16 @@ that everything else is built on.
   reordering, multiple cursors, and dirty-state tracking.
 - **Command-driven UI** — full application menu, global keyboard shortcuts,
   command palette (`Ctrl+Shift+P`), and quick open (`Ctrl+P`).
-- **Agent and panel shells** — the secondary agent pane streams live responses
-  from the configured provider, supports cancellation, restores conversation
-  history, and reports clear provider/rate-limit errors. The Problems/Output/
-  Debug/Terminal panel shells are in place.
+- **Agent pane** — the secondary agent pane streams live responses from the
+  configured provider, supports cancellation, restores conversation history,
+  and reports clear provider/rate-limit errors. Problems, Output, Ports, Debug
+  Console, Terminal, and Spellchecker panels are in place.
+- **Integrated terminal and tasks** — xterm.js terminal backed by a native PTY
+  with shell profiles, splits, tabs, search, history, shell integration, and
+  persistent layouts. The Run view and Output panel execute and cancel build/run
+  tasks for the active file or custom `.devpilot/tasks.json` commands.
+- **Workspace search** — search across project files from the Search view and
+  jump directly to matches in the editor.
 - **Authenticated backend sidecar** — Tauri starts FastAPI on loopback with a
   random port and per-launch bearer token; the token is exposed to the UI only
   through Tauri IPC and protected API routes reject missing or invalid tokens.
@@ -73,7 +80,7 @@ that everything else is built on.
 │ i  │  tree        │                           │                          │
 │ v  │              │                           │                          │
 │ i  ├──────────────┴───────────────────────────┴──────────────────────────┤
-│ t  │ Panel: Problems | Output | Debug Console | Terminal                  │
+│ t  │ Panel: Problems|Output|Ports|Debug Console|Terminal|Spellchecker    │
 │ y  ├──────────────────────────────────────────────────────────────────────┤
 │    │ Status bar: branch · workspace · language · cursor · encoding        │
 └────┴──────────────────────────────────────────────────────────────────────┘
@@ -83,7 +90,7 @@ that everything else is built on.
 
 | Layer        | Technology                                                        |
 | ------------ | ----------------------------------------------------------------- |
-| Desktop shell| Tauri 2 (Rust, WebView2 on Windows, WKWebView on macOS)            |
+| Desktop shell| Tauri 2 (Rust; WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux) |
 | Frontend     | React 19, TypeScript, Vite (rolldown-vite)                          |
 | Editor       | Monaco Editor via `@monaco-editor/react`                           |
 | Icons        | `lucide-react`                                                     |
@@ -116,54 +123,65 @@ devpilot-ai-ide/
 
 - **Node.js** 20+ and npm
 - **Rust** stable toolchain (MSVC target on Windows)
-- **Windows:** WebView2 and the Visual Studio C++ build tools
+- **Windows:** WebView2 Runtime and Visual Studio Build Tools with the
+  **Desktop development with C++** workload
 - **Windows installer:** NSIS (`choco install nsis`)
 - **macOS:** Xcode Command Line Tools
-- **Python 3.13** and the backend requirements for the authenticated sidecar
+- **Linux:** WebKitGTK 4.1 and GTK 3 development packages, e.g. on Debian/Ubuntu:
+  `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf`
+- **Python 3.13** and the backend requirements — needed for *development* runs
+  and for building the sidecar; packaged installers bundle a frozen backend
+  binary (see “Build a desktop installer”) and need no system Python
 
 ### 1. Install frontend dependencies
 
 From the repository root:
 
 ```powershell
-npm --prefix frontend install
+npm ci --prefix frontend
 ```
 
-### 2. Install backend dependencies
+### 2. Prepare the backend for development
 
-Tauri starts the FastAPI sidecar automatically. Its Python environment must
-contain the backend requirements. Create it from the repository root:
+Tauri starts the backend automatically. The Tauri config declares a
+platform-specific sidecar, so build it once on Windows before the first
+desktop launch. Run these commands from the repository root:
 
 ```powershell
-cd backend
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-cd ..
+py -3.13 -m venv backend\.venv
+& .\backend\.venv\Scripts\python.exe -m pip install -r .\backend\requirements-dev.txt
+& .\backend\.venv\Scripts\python.exe .\backend\build_sidecar.py
 ```
+
+This creates
+`src-tauri\binaries\devpilot-backend-<host-triple>.exe` (for example,
+`devpilot-backend-x86_64-pc-windows-msvc.exe` on x64 Windows). Rebuild it after
+changing backend code or recreating the working tree. `requirements-dev.txt`
+includes the runtime dependencies and PyInstaller.
+
+On macOS and Linux, install the backend requirements and build the sidecar with
+the host Python (PyInstaller does not cross-compile):
 
 ```sh
-cd backend
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-cd ..
+python3 -m pip install -r backend/requirements-dev.txt
+python3 backend/build_sidecar.py
 ```
 
-Then copy `.env.example` to `backend/.env` and set `MODEL_API_KEY` and
-`MODEL_NAME`. Any OpenAI-compatible endpoint works; point `MODEL_BASE_URL` at
-your provider. The agent pane stays in the `offline`/error state until a provider
-is configured.
+Provider credentials are optional for running the IDE. To enable model-backed
+chat, copy `backend/.env.example` to `backend/.env` and set `MODEL_API_KEY` and
+`MODEL_NAME`; any OpenAI-compatible endpoint can be configured with
+`MODEL_BASE_URL`.
 
 ### 3. Run the desktop app
 
-Run the Tauri CLI from the **repository root** so it locates `src-tauri/`:
+In PowerShell, run the Tauri CLI from the **repository root** so it locates
+`src-tauri/`:
 
 ```powershell
 .\frontend\node_modules\.bin\tauri.cmd dev
 ```
 
-On macOS:
+On macOS and Linux:
 
 ```sh
 ./frontend/node_modules/.bin/tauri dev
@@ -171,8 +189,8 @@ On macOS:
 
 Notes:
 
-- Stop any standalone `npm run dev` first — the Vite server uses port 5173 with
-  `strictPort`.
+- Tauri starts Vite for you. Stop any separately-started `npm run dev` first;
+  the Vite server uses port 5173 with `strictPort`.
 - The first launch downloads and compiles the Rust crates and can take several
   minutes; later launches are much faster.
 - A native window opens (not a browser tab). Vite serves the UI at
@@ -180,11 +198,42 @@ Notes:
 - The shell starts the backend on an ephemeral `127.0.0.1` port and creates a
   new bearer token for that launch. The Agent pane reports whether its
   authenticated connection is ready.
+- In the integrated terminal, choose Command Prompt, Windows PowerShell, or
+  Git Bash from the shell profile selector; Git Bash is available when Git for
+  Windows is installed. Use the `+` button (`` Ctrl+Shift+` ``) to create
+  sessions, the split buttons (`Ctrl+Shift+5` for right, or the down-arrow
+  button) to open another pane, the duplicate button to copy the active shell,
+  and drag session tabs to reorder them. The `X` or kill button on a session tab
+  terminates it, while the maximize button expands the terminal to the full
+  window. The gear button configures the default profile, font, cursor,
+  scrollback, copy/paste behavior, environment variables, and shell arguments.
+  Terminal settings, open sessions, split layout, active tabs, and working
+  directories persist across restarts. New terminals start in the open
+  workspace, and the prompt shows the full current directory followed by `>`
+  (for example `C:\Users\me\project>`) and updates after `cd`. Shell integration
+  reports each command's running state, exit code, and duration in the terminal
+  toolbar and session tab.
+- The terminal follows VS Code keyboard and mouse conventions: `` Ctrl+` ``
+  toggles/focuses the panel, `Ctrl+F` finds in the scrollback,
+  `Ctrl+=`/`Ctrl+-`/`Ctrl+0` change the font size, and `Ctrl+Up`/`Ctrl+Down`
+  jump between command prompts. `Ctrl+C` copies a selection or sends SIGINT when
+  nothing is selected, `Ctrl+V` pastes, `Ctrl+Shift+C`/`Ctrl+Shift+V` always
+  copy/paste, and multi-line pastes ask for confirmation. `Ctrl+click` opens
+  URLs and workspace file links in the editor. The History button opens a
+  searchable list of recent commands saved across app restarts; the selected
+  shell's native Up/Down keys still provide its own history.
 
 ### Build a desktop installer
 
+Packaged builds bundle the FastAPI backend as a frozen PyInstaller sidecar
+(`externalBin`), so end users need no Python installation. Build the sidecar
+*for the target platform* first (PyInstaller cannot cross-compile), then the
+installer. On Windows:
+
 ```powershell
 cd "C:\path\to\devpilot-ai-ide"
+python -m pip install -r backend/requirements-dev.txt
+python backend/build_sidecar.py
 npm --prefix frontend install
 .\frontend\node_modules\.bin\tauri.cmd build --bundles nsis
 ```
@@ -192,11 +241,25 @@ npm --prefix frontend install
 On macOS, build the app and disk image with:
 
 ```sh
+python3 -m pip install -r backend/requirements-dev.txt
+python3 backend/build_sidecar.py
 ./frontend/node_modules/.bin/tauri build --bundles dmg
 ```
 
-Windows NSIS installers and macOS `.app`/`.dmg` bundles are written under
-`src-tauri/target/release/bundle/`.
+On Linux (Debian/Ubuntu prerequisites above), build the `.deb` and AppImage:
+
+```sh
+python3 -m pip install -r backend/requirements-dev.txt
+python3 backend/build_sidecar.py
+./frontend/node_modules/.bin/tauri build --bundles deb,appimage
+```
+
+Installers are written under `src-tauri/target/release/bundle/`
+(`nsis/`, `dmg/`, `deb/`, `appimage/` per platform). CI builds all three
+operating systems on every push — see `.github/workflows/desktop.yml` and
+download the `devpilot-<os>` workflow artifacts for ready-made installers.
+The macOS CI runner is Apple Silicon, so the DMG is an arm64 build; Intel
+Macs can build from source with the commands above.
 
 ### Backend tests
 
@@ -204,6 +267,12 @@ Windows NSIS installers and macOS `.app`/`.dmg` bundles are written under
 cd backend
 python -m pip install -r requirements-dev.txt
 python -m pytest
+```
+
+```sh
+cd backend
+python3 -m pip install -r requirements-dev.txt
+python3 -m pytest
 ```
 
 `/api/health` is an unauthenticated liveness check. Other `/api` routes require
@@ -240,7 +309,10 @@ use Ctrl and Alt.
 | Close editor                | `Ctrl+W`            |
 | Toggle primary side bar     | `Ctrl+B`            |
 | Toggle panel                | `Ctrl+J`            |
-| Focus terminal panel        | `` Ctrl+` ``        |
+| Toggle / focus terminal     | `` Ctrl+` ``        |
+| New terminal                | `` Ctrl+Shift+` ``  |
+| Split terminal right        | `Ctrl+Shift+5`      |
+| Terminal find / font size   | `Ctrl+F` / `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Explorer / Search / SCM     | `Ctrl+Shift+E` / `F` / `G` |
 | Run / Extensions views      | `Ctrl+Shift+D` / `X` |
 | Problems / Output / Debug   | `Ctrl+Shift+M` / `U` / `Y` |
@@ -292,7 +364,8 @@ These commands are implemented in `src-tauri/src/lib.rs` and called through
 - [x] FastAPI sidecar with per-launch authentication
 - [x] Model provider integration: streaming chat, cancellation, limits and history
 - [ ] Approval-based agent tool loop (plans, diffs, approvals, audit trail)
-- [ ] Integrated terminal (PTY), in-workspace search, and source control
+- [x] Integrated terminal (PTY), in-workspace search, and task runner
+- [ ] Source control (Git status, diffs, staging, commit, branches)
 - [ ] LSP diagnostics/completions and workspace indexing
 - [ ] Extension system, packaging, and signing
 
@@ -300,8 +373,8 @@ These commands are implemented in `src-tauri/src/lib.rs` and called through
 
 The full specification lives at
 [`DevPilot_AI_IDE_Project_Documentation_v1.2.pdf`](./DevPilot_AI_IDE_Project_Documentation_v1.2.pdf).
-See [`docs/IDE_ROADMAP.md`](./docs/IDE_ROADMAP.md) for the Windows/macOS
-implementation sequence and acceptance criteria, and
+See [`docs/IDE_ROADMAP.md`](./docs/IDE_ROADMAP.md) for the
+cross-platform implementation sequence and acceptance criteria, and
 [`src-tauri/README.md`](./src-tauri/README.md) for shell-specific notes.
 
 Material Icon Theme assets are provided by

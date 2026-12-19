@@ -15,12 +15,16 @@ on one operating system does not establish support for the other.
 ## Order of work
 
 1. **Workspace and editing** — desktop workbench, real files, safe saves,
-   session restore, file watching, and workspace search. The editing foundation
-   is in place; search and session restore are being integrated.
+   session restore, file watching, and workspace search. The editing foundation,
+   workspace search, and session restore are implemented.
 2. **Source control** — Git repository detection and status, diffs, staging,
    commit, and branch operations. Begin with a read-only status view.
-3. **Terminal and tasks** — integrated PTY terminal, process output and
-   cancellation, plus explicit run/test tasks scoped to the open workspace.
+3. **Terminal and tasks** — integrated cross-platform PTY terminal, process
+   output and cancellation, plus explicit run/test tasks scoped to the open
+   workspace. The interactive terminal is implemented with xterm.js and a
+   native PTY backend, with multiple named sessions, detected shell profiles,
+   restorable layouts, horizontal/vertical splits, cwd tracking, and command
+   exit status/duration; task execution and cancellation are also available.
 4. **Language services and debugging** — diagnostics, completions, navigation,
    and practical launch/debug configurations for supported languages.
 5. **Settings and workflow polish** — user/project preferences, discoverable

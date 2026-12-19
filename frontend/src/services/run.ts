@@ -298,6 +298,76 @@ export function planForFile(
       if (!has("julia")) return null;
       return plan("Julia", "Julia", undefined, [{ program: "julia", args: [file] }]);
     }
+    case ".zig": {
+      if (!has("zig")) return null;
+      return plan(
+        "Zig",
+        "Zig",
+        [{ program: "zig", args: ["build-exe", file, `-femit-bin=${OUTPUT_BINARY}`] }],
+        [{ program: OUTPUT_BINARY }]
+      );
+    }
+    case ".nim": {
+      if (!has("nim")) return null;
+      return plan(
+        "Nim",
+        "Nim",
+        [{ program: "nim", args: ["c", `-o:${OUTPUT_BINARY}`, file] }],
+        [{ program: OUTPUT_BINARY }]
+      );
+    }
+    case ".cr": {
+      if (!has("crystal")) return null;
+      return plan(
+        "Crystal",
+        "Crystal",
+        [{ program: "crystal", args: ["build", file, "-o", OUTPUT_BINARY] }],
+        [{ program: OUTPUT_BINARY }]
+      );
+    }
+    case ".scala":
+    case ".sc": {
+      if (!has("scala")) return null;
+      return plan("Scala", "Scala", undefined, [{ program: "scala", args: [file] }]);
+    }
+    case ".groovy": {
+      if (!has("groovy")) return null;
+      return plan("Groovy", "Groovy", undefined, [{ program: "groovy", args: [file] }]);
+    }
+    case ".ml": {
+      if (!has("ocaml")) return null;
+      return plan("OCaml", "OCaml", undefined, [{ program: "ocaml", args: [file] }]);
+    }
+    case ".rkt": {
+      if (!has("racket")) return null;
+      return plan("Racket", "Racket", undefined, [{ program: "racket", args: [file] }]);
+    }
+    case ".tcl": {
+      if (!has("tclsh")) return null;
+      return plan("Tcl", "Tcl", undefined, [{ program: "tclsh", args: [file] }]);
+    }
+    case ".awk": {
+      if (!has("awk")) return null;
+      return plan("AWK", "AWK", undefined, [{ program: "awk", args: ["-f", file] }]);
+    }
+    case ".d": {
+      const compiler = pick("dmd", "ldc2");
+      if (!compiler) return null;
+      return plan("D", "D", undefined, [{ program: compiler, args: ["-run", file] }]);
+    }
+    case ".fsx": {
+      if (!has("dotnet")) return null;
+      return plan("F# Script", "F#", undefined, [{ program: "dotnet", args: ["fsi", file] }]);
+    }
+    case ".csx": {
+      if (!has("dotnet-script")) return null;
+      return plan("C# Script", "C#", undefined, [{ program: "dotnet-script", args: [file] }]);
+    }
+    case ".bat":
+    case ".cmd": {
+      if (!has("cmd")) return null;
+      return plan("Batch", "Batch", undefined, [{ program: "cmd", args: ["/c", file] }]);
+    }
     default:
       return null;
   }
